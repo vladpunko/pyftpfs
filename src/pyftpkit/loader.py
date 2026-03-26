@@ -1,268 +1,181 @@
 # -*- coding: utf-8 -*-
 
-# Copyright 2025 (c) Vladislav Punko <iam.vlad.punko@gmail.com>
+# Created by: Vladislav Punko <iam.vlad.punko@gmail.com>
+# Created date: 2026-03-06
 
-import asyncio
+import collections.abc
+import contextlib
 import functools
 import logging
 import os
-import pathlib
 import typing
 from concurrent.futures import ThreadPoolExecutor
 
-from pyftpkit._pycurl import PycURL
-from pyftpkit.config import Config
-from pyftpkit.ftpfs import FTPFileSystem
+from pyftpkit.loader_settings import LoaderSettings
 
 __all__ = ["FTPLoader"]
 
 logger = logging.getLogger("pyftpkit")
 
 
-def _is_dirpath(path: str | pathlib.Path) -> bool:
-    """Detects if a path is a directory using its trailing slash or separator."""
-    if str(path).endswith(os.sep):
-        return True
-
-    path = pathlib.Path(path)
-
-    if path.name.startswith(".") or path.suffix:
-        return False
-
-    return True
-
-
 class FTPLoader:
-    """Asynchronous FTP loader for performing concurrent file system operations.
+    """Asynchronous FTP loader for concurrent uploads and downloads."""
 
-    Provides an interface for FTP file uploads and downloads with configurable
-    concurrency and periodic progress logging.
-    """
-
-    def __init__(self, config: Config) -> None:
-        self._config = config
+    def __init__(self, loader_settings: LoaderSettings) -> None:
+        self._loader_settings = loader_settings
 
         # Thread pool executor shared across all related classes to ensure a single
         # pool of threads is used and prevent unexpected resource leaks.
         self._executor = ThreadPoolExecutor(
-            max_workers=self._config.connection_parameters.max_workers
+            max_workers=max(1, self._loader_settings.connection_parameters.max_workers)
         )
 
-        self._pycurl = PycURL(connection_parameters=self._config.connection_parameters)
+    async def __aenter__(self) -> "FTPLoader":
+        return self
+
+    async def __aexit__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            self.close()
+
+    def close(self) -> None:
+        """Releases any resources utilized by this loader."""
+        self._executor.shutdown(wait=True)
+
+    async def _download(
+        self,
+        src: str | os.PathLike | typing.Iterable[str | os.PathLike],
+        dst: str | os.PathLike | typing.Iterable[str | os.PathLike],
+    ) -> None:
+        pass
+
+    async def _upload(
+        self,
+        src: str | os.PathLike | typing.Iterable[str | os.PathLike],
+        dst: str | os.PathLike | typing.Iterable[str | os.PathLike],
+    ) -> None:
+        pass
 
     @functools.singledispatchmethod
     async def download(
         self,
-        src: typing.Collection[str | pathlib.Path],
-        dst: str | pathlib.Path | list[str | pathlib.Path],
+        src: typing.Any,
+        dst: typing.Any,
         /,
-    ) -> None:
-        """Downloads one or more files from the FTP server in batch mode."""
-        loop = asyncio.get_running_loop()
-
-        for path in (path for path in src if _is_dirpath(path)):
-            logger.error(
-                "It is not feasible to handle directories during FTP batch downloading."
-            )
-            raise RuntimeError(f"Invalid path for batch download: {path!s}")
-
-        # Prepare destination paths.
-        if isinstance(dst, (str, pathlib.Path)):
-            dst = [os.path.join(dst, os.path.basename(path)) for path in src]
-        else:
-            if len(src) != len(dst):
-                logger.error(
-                    "Length of source list does not match length of destination list."
-                )
-                raise RuntimeError("Source and destination path counts must be equal.")
-
-            for path in (path for path in dst if _is_dirpath(path)):
-                logger.error("One or more target paths are directories.")
-                raise RuntimeError(
-                    f"Cannot include directory {str(path)!r} in batch downloads."
-                )
-
-        tasks = [
-            loop.run_in_executor(
-                self._executor, self._pycurl.download, source, destination
-            )
-            for source, destination in zip(src, dst, strict=True)
-        ]
-        index: int = 0
-        for future in asyncio.as_completed(tasks):
-            await future
-            index += 1
-
-            if index % self._config.logger_interval == 0:
-                logger.info("Downloaded: %d / %d", index, len(src))
-
-        logger.info("All downloads finished: %d / %d", len(src), len(dst))
-
-    @download.register(pathlib.Path)
-    @download.register(str)
-    async def _(self, src: str | pathlib.Path, dst: str | pathlib.Path, /) -> None:
-        """Downloads files or directories from the remote FTP server.
+    ) -> list[tuple[str, Exception]]:
+        """Downloads data from remote FTP paths to local destinations.
 
         Parameters
         ----------
-        src : str or pathlib.Path, or collection of paths
+        src : str or os.PathLike or Iterable[str] or Iterable[os.PathLike]
             Source path(s) on the remote FTP server.
 
-        dst : str or pathlib.Path, or list of paths
+        dst : str or os.PathLike or Iterable[str] or Iterable[os.PathLike]
             Local destination path(s).
+
+        Returns
+        -------
+        list[tuple[str, Exception]]
+            Transfer errors as (path, exception) tuples.
 
         Raises
         ------
+        TypeError
+            If unsupported argument types are provided.
+
         RuntimeError
-            If attempting to download a directory into a file destination.
+            If resolver mapping rules are violated for the provided paths.
         """
-        src = str(src).rstrip("*")
+        logger.error("Unsupported type passed to download.")
+        raise TypeError(
+            "Invalid type passed to download."
+            "\nSource has type: {0!s}"
+            "\nDestination has type: {1!s}".format(
+                type(src).__name__,
+                type(dst).__name__,
+            )
+        )
 
-        match (_is_dirpath(src), _is_dirpath(dst)):
-            case (False, False):  # file to file
-                await self.download([src], [dst])
+    @download.register(os.PathLike)
+    @download.register(str)
+    async def _(
+        self,
+        src: str | os.PathLike,
+        dst: str | os.PathLike,
+        /,
+    ) -> list[tuple[str, Exception]]:
+        """Downloads a single file from the FTP server."""
+        return await self._download([src], [dst])
 
-            case (False, True):  # file to directory
-                await self.download([src], dst)
-
-            case (True, False):  # directory to file
-                logger.error(
-                    "Only directory destinations are valid for directory sources."
-                )
-                raise RuntimeError(f"Cannot download a directory into: {dst!s}")
-
-            case (True, True):  # directory to directory
-                async with FTPFileSystem(
-                    connection_parameters=self._config.connection_parameters,
-                    executor=self._executor,
-                ) as ftpfs:
-                    paths: list[tuple[pathlib.Path, str]] = []
-                    async for _, _, other in ftpfs.walk(src):
-                        for path in other:
-                            dst_path = os.path.join(dst, os.path.relpath(path, src))
-                            paths.append((path, dst_path))
-
-                    if not paths:
-                        logger.warning("No data found to download.")
-
-                        return None
-
-                    src_paths, dst_paths = zip(*paths, strict=True)
-                    await self.download(src_paths, dst_paths)
+    @download.register(collections.abc.Iterable)
+    async def _(
+        self,
+        src: typing.Iterable[str | os.PathLike],
+        dst: str | os.PathLike | typing.Iterable[str | os.PathLike],
+        /,
+    ) -> list[tuple[str, Exception]]:
+        """Downloads one or more files from the FTP server in batch mode."""
+        return await self._download(src, dst)
 
     @functools.singledispatchmethod
     async def upload(
         self,
-        src: typing.Collection[str | pathlib.Path],
-        dst: str | pathlib.Path | list[str | pathlib.Path],
+        src: typing.Any,
+        dst: typing.Any,
         /,
-    ) -> None:
-        """Asynchronously uploads a single file to the specified destination."""
-        loop = asyncio.get_running_loop()
-
-        sources: list[pathlib.Path] = []
-        for path in src:
-            match (path := pathlib.Path(path)):
-                case _ if path.is_dir():
-                    sources.extend((item for item in path.rglob("*") if item.is_file()))
-
-                case _ if path.is_file():
-                    sources.append(path)
-
-                case _:
-                    logger.warning("Skipping invalid path: %s", path)
-
-        # Build list of target paths.
-        if isinstance(dst, (str, pathlib.Path)):
-            dst = pathlib.Path(dst)
-
-            if not sources:
-                logger.warning("No data to upload.")
-
-                return None
-
-            commonpath = pathlib.Path(os.path.commonpath(sources))
-
-            dst = [
-                (
-                    dst / source.name
-                    if source == commonpath
-                    else dst / source.relative_to(commonpath)
-                )
-                for source in sources
-            ]
-        else:
-            if len(sources) != len(dst):
-                logger.error("Source and destination lists must match one-to-one.")
-                raise RuntimeError(
-                    "Number of sources does not match number of destinations."
-                )
-
-            for path in (path for path in dst if _is_dirpath(path)):
-                logger.error("Directories are not allowed as destination paths.")
-                raise RuntimeError(
-                    f"Upload failed due to invalid destination path: {path!s}"
-                )
-
-        async with FTPFileSystem(
-            connection_parameters=self._config.connection_parameters,
-            executor=self._executor,
-        ) as ftpfs:
-            # Tests indicate that building the directory hierarchy before upload leads
-            # to better performance in concurrent transfer scenarios.
-            await ftpfs.makedirs({pathlib.Path(path).parent for path in dst})
-
-        tasks = [
-            loop.run_in_executor(
-                self._executor, self._pycurl.upload, source, destination
-            )
-            for source, destination in zip(sources, dst, strict=True)
-        ]
-        index: int = 0
-        for future in asyncio.as_completed(tasks):
-            await future
-            index += 1
-
-            if index % self._config.logger_interval == 0:
-                logger.info("Uploaded: %d / %d", index, len(sources))
-
-        logger.info("All uploads finished: %d / %d", len(sources), len(dst))
-
-    @upload.register(pathlib.Path)
-    @upload.register(str)
-    async def _(self, src: str | pathlib.Path, dst: str | pathlib.Path, /) -> None:
-        """Uploads single or multiple files and directories asynchronously.
+    ) -> list[tuple[str, Exception]]:
+        """Uploads local sources to remote FTP destinations.
 
         Parameters
         ----------
-        src : str or pathlib.Path, or collection of paths
+        src : str or os.PathLike or Iterable[str] or Iterable[os.PathLike]
             Source file(s) or directory(s) to upload.
 
-        dst : str or pathlib.Path, or list of paths
+        dst : str or os.PathLike or Iterable[str] or Iterable[os.PathLike]
             Destination path(s).
+
+        Returns
+        -------
+        list[tuple[str, Exception]]
+            Transfer errors as (path, exception) tuples.
 
         Raises
         ------
+        TypeError
+            If unsupported argument types are provided.
+
         RuntimeError
-            Upload failed because there are no files, a destination is a directory, or
-            a directory was mapped to a file
+            If resolver mapping rules are violated for the provided paths.
         """
-        src = str(src).rstrip("*")
+        logger.error("Unsupported type passed to upload.")
+        raise TypeError(
+            "Invalid type passed to upload."
+            "\nSource has type: {0!s}"
+            "\nDestination has type: {1!s}".format(
+                type(src).__name__,
+                type(dst).__name__,
+            )
+        )
 
-        match (os.path.isfile(src), os.path.isdir(src), _is_dirpath(dst)):
-            case (True, _, False):  # file to file
-                await self.upload([src], [dst])
+    @upload.register(os.PathLike)
+    @upload.register(str)
+    async def _(
+        self,
+        src: str | os.PathLike,
+        dst: str | os.PathLike,
+        /,
+    ) -> list[tuple[str, Exception]]:
+        """Asynchronously uploads a single file to the specified destination."""
+        return await self._upload([src], [dst])
 
-            case (True, _, True):  # file to directory
-                await self.upload([src], dst)
-
-            case (_, True, False):  # directory to file
-                logger.error("Cannot upload a directory to a single file destination.")
-                raise RuntimeError(
-                    "Directories in source require destinations of directory type."
-                    f"\nSource: {src!s}"
-                    f"\nDestination: {dst!s}"
-                )
-
-            case (_, True, True):  # directory to directory
-                await self.upload([src], dst)
+    @upload.register(collections.abc.Iterable)
+    async def _(
+        self,
+        src: typing.Iterable[str | os.PathLike],
+        dst: str | os.PathLike | typing.Iterable[str | os.PathLike],
+        /,
+    ) -> list[tuple[str, Exception]]:
+        """Asynchronously uploads multiple files or directories."""
+        return await self._upload(src, dst)
