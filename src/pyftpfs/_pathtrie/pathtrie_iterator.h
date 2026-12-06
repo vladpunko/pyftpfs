@@ -7,9 +7,7 @@
 #define PATHTRIE_ITERATOR_H_
 
 #include <map>
-#include <memory>
 #include <stack>
-#include <string>
 
 #include "pathtrie.h"
 
