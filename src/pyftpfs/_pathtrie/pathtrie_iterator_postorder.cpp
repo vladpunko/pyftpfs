@@ -9,7 +9,7 @@
 
 namespace py = pybind11;
 
-namespace pyftpkit {
+namespace pyftpfs {
 
 PathTrieIteratorPostOrder::PathTrieIteratorPostOrder(const PathTrie &trie)
 {
@@ -50,4 +50,4 @@ PathTrieIteratorPostOrder::Next()
     throw py::stop_iteration();
 }
 
-} // namespace pyftpkit
+} // namespace pyftpfs

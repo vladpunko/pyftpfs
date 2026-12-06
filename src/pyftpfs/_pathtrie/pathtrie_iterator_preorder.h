@@ -10,7 +10,7 @@
 
 #include "pathtrie_iterator.h"
 
-namespace pyftpkit {
+namespace pyftpfs {
 
 class PathTrieIteratorPreOrder : public PathTrieIterator {
 public:
@@ -19,6 +19,6 @@ public:
     std::string Next() override;
 };
 
-} // namespace pyftpkit
+} // namespace pyftpfs
 
 #endif

@@ -8,7 +8,7 @@ import os
 import typing
 from concurrent.futures import ThreadPoolExecutor
 
-from pyftpkit.connection_parameters import ConnectionParameters
+from pyftpfs.connection_parameters import ConnectionParameters
 
 __all__: list[str] = ["FTPEntryType", "FTPPath", "FTPFileSystem"]
 

@@ -3,7 +3,7 @@ requires = ["scikit-build-core>=0.11", "pybind11>=2.10"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "pyftpkit"
+name = "pyftpfs"
 dynamic = ["version"]
 description = "Asynchronous library for FTP-based file system operations"
 readme = "README.md"
@@ -38,9 +38,6 @@ classifiers = [
 "Issue tracker" = "https://github.com/vladpunko/pyftpkit/issues"
 "Source code" = "https://github.com/vladpunko/pyftpkit"
 
-[project.scripts]
-pyftpkit = "pyftpkit.__main__:main"
-
 [dependency-groups]
 dev = [
   "bandit>=1.8,<2.0",
@@ -68,12 +65,12 @@ tests = [
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 wheel.packages = [
-  "src/pyftpkit",
+  "src/pyftpfs",
 ]
 
 [tool.scikit-build.metadata.version]
 provider = "scikit_build_core.metadata.regex"
-input = "src/pyftpkit/__init__.py"
+input = "src/pyftpfs/__init__.py"
 
 [tool.cibuildwheel]
 test-command = "python -m pytest"
@@ -101,11 +98,10 @@ testpaths = ["tests"]
 [tool.coverage.run]
 branch = true
 omit = [
-  "src/pyftpkit/__about__.py",
-  "src/pyftpkit/__main__.py",
+  "src/pyftpfs/__about__.py",
 ]
 parallel = true
-source = ["src/pyftpkit"]
+source = ["src/pyftpfs"]
 
 [tool.coverage.report]
 exclude_lines = [
@@ -145,7 +141,7 @@ skips = ["B402"]
 
 [tool.isort]
 profile = "black"
-known_local_folder = ["pyftpkit"]
+known_local_folder = ["pyftpfs"]
 
 [tool.mypy]
 disallow_untyped_defs = true

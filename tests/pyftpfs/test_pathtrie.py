@@ -9,7 +9,7 @@ import tracemalloc
 
 import pytest
 
-from pyftpkit._pathtrie import PathTrie
+from pyftpfs._pathtrie import PathTrie
 
 _MAX_MEMORY_GROWTH_BYTES = 5 * 1024 * 1024  # 5 MB
 _LONG_PATH_CYCLES = 2

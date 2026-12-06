@@ -8,7 +8,7 @@
 
 #include "pathtrie.h"
 
-namespace pyftpkit {
+namespace pyftpfs {
 
 PathTrie::PathTrie() : root_(std::make_unique<TrieNode>()) {}
 
@@ -111,4 +111,4 @@ PathTrie::CollectPaths(const TrieNode *node,
     }
 }
 
-} // namespace pyftpkit
+} // namespace pyftpfs

@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace pyftpkit {
+namespace pyftpfs {
 
 struct TrieNode {
     std::map<std::string, std::unique_ptr<TrieNode>> children;
@@ -52,6 +52,6 @@ private:
     friend class PathTrieIteratorPreOrder;
 };
 
-} // namespace pyftpkit
+} // namespace pyftpfs
 
 #endif

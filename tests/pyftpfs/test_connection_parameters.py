@@ -8,7 +8,7 @@ import logging
 import pydantic
 import pytest
 
-from pyftpkit.connection_parameters import ConnectionParameters
+from pyftpfs.connection_parameters import ConnectionParameters
 
 
 @pytest.mark.parametrize(
@@ -34,7 +34,7 @@ def test_connection_parameters_reject_invalid_values(
     }
     payload[field] = value
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(pydantic.ValidationError) as error:
             ConnectionParameters.model_validate(payload)
 

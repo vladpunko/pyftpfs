@@ -5,7 +5,7 @@
 
 #include "pathtrie_iterator.h"
 
-namespace pyftpkit {
+namespace pyftpfs {
 
 PathTrieIterator &
 PathTrieIterator::Iter()
@@ -41,4 +41,4 @@ PathTrieIterator::PushFrame(const TrieNode *node, const std::string &prefix)
     stack_.push({node, node->children.begin(), node->children.end(), prefix});
 }
 
-} // namespace pyftpkit
+} // namespace pyftpfs

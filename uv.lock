@@ -1108,7 +1108,7 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/fc/67/3299ce20585601d21e05153eb9275cb799ae408fe15ab93e48e4582ea9fe/pyftpdlib-2.1.0.tar.gz", hash = "sha256:5e92e7ba37c3e458ec458e5c201e2deb992cb6011c963e6a8512a634d8d80116", size = 205767, upload-time = "2025-09-25T13:03:19.419Z" }
 
 [[package]]
-name = "pyftpkit"
+name = "pyftpfs"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },

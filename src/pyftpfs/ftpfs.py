@@ -17,11 +17,11 @@ import re
 import typing
 from concurrent.futures import ThreadPoolExecutor
 
-from pyftpkit._ftp import FTP
-from pyftpkit._pathtrie import PathTrie
-from pyftpkit._pool import FTPPoolExecutor
-from pyftpkit.connection_parameters import ConnectionParameters
-from pyftpkit.exceptions import (
+from pyftpfs._ftp import FTP
+from pyftpfs._pathtrie import PathTrie
+from pyftpfs._pool import FTPPoolExecutor
+from pyftpfs.connection_parameters import ConnectionParameters
+from pyftpfs.exceptions import (
     FTPError,
     FTPPathError,
     FTPPathNotAbsoluteError,
@@ -29,7 +29,7 @@ from pyftpkit.exceptions import (
 
 __all__ = ["FTPEntryType", "FTPPath", "FTPFileSystem"]
 
-logger = logging.getLogger("pyftpkit")
+logger = logging.getLogger("pyftpfs")
 
 
 def _has_prohibited_segments(path: str) -> bool:

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 
-set(PACKAGE_NAME "pyftpkit")
+set(PACKAGE_NAME "pyftpfs")
 set(MODULE_NAME "_pathtrie")
 project(${MODULE_NAME})
 

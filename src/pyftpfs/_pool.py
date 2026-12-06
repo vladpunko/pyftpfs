@@ -10,13 +10,13 @@ import logging
 import typing
 from concurrent.futures import ThreadPoolExecutor
 
-from pyftpkit._ftp import FTP
-from pyftpkit.connection_parameters import ConnectionParameters
-from pyftpkit.exceptions import FTPError
+from pyftpfs._ftp import FTP
+from pyftpfs.connection_parameters import ConnectionParameters
+from pyftpfs.exceptions import FTPError
 
 __all__ = ["FTPPoolExecutor"]
 
-logger = logging.getLogger("pyftpkit")
+logger = logging.getLogger("pyftpfs")
 
 # Errors that can be raised when an FTP connection is already closing or closed.
 _FTP_CLOSE_ERRORS = ftplib.all_errors + (OSError, ValueError)

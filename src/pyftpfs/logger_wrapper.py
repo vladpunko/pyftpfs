@@ -28,11 +28,11 @@ def setup(level: str = "INFO", path: str | None = None) -> None:
                     "class": "logging.FileHandler",
                     "formatter": "default",
                     "filename": os.environ.get(
-                        "PYFTPKIT_LOGGER_PATH",
+                        "PYFTPFS_LOGGER_PATH",
                         (
                             path
                             if path is not None
-                            else posixpath.join(tempfile.gettempdir(), "pyftpkit.log")
+                            else posixpath.join(tempfile.gettempdir(), "pyftpfs.log")
                         ),
                     ),
                     "mode": "at",
@@ -45,7 +45,7 @@ def setup(level: str = "INFO", path: str | None = None) -> None:
                 },
             },
             "loggers": {
-                "pyftpkit": {
+                "pyftpfs": {
                     "handlers": ["file", "stderr"],
                     "level": typing.cast(
                         int,
@@ -57,7 +57,7 @@ def setup(level: str = "INFO", path: str | None = None) -> None:
                             "DEBUG": logging.DEBUG,
                             "NOTSET": logging.NOTSET,
                         }.get(
-                            os.environ.get("PYFTPKIT_LOGGER_LEVEL", level).upper(),
+                            os.environ.get("PYFTPFS_LOGGER_LEVEL", level).upper(),
                             logging.INFO,  # fallback if provided unknown value
                         ),
                     ),

@@ -7,13 +7,13 @@ import socket
 import struct
 from unittest import mock
 
-from pyftpkit._ftp import _BUFFER_SIZE, FTP
+from pyftpfs._ftp import _BUFFER_SIZE, FTP
 
 
 def test_connect_sets_socket_options(host, port):
     ftp_client = FTP()
 
-    with mock.patch("pyftpkit._ftp.ftplib.FTP.connect", return_value="welcome"):
+    with mock.patch("pyftpfs._ftp.ftplib.FTP.connect", return_value="welcome"):
         socket_mock = mock.MagicMock()
         ftp_client.sock = socket_mock
 
@@ -33,8 +33,8 @@ def test_connect_sets_socket_options(host, port):
 def test_connect_skips_socket_options_without_socket(host, port):
     ftp_client = FTP()
 
-    with mock.patch("pyftpkit._ftp.ftplib.FTP.connect", return_value="welcome"):
-        with mock.patch("pyftpkit._ftp._set_socket_options") as set_options_mock:
+    with mock.patch("pyftpfs._ftp.ftplib.FTP.connect", return_value="welcome"):
+        with mock.patch("pyftpfs._ftp._set_socket_options") as set_options_mock:
             ftp_client.sock = None
 
             message = ftp_client.connect(host, port)

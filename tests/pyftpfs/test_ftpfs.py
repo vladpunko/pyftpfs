@@ -18,13 +18,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from pyftpkit.connection_parameters import ConnectionParameters
-from pyftpkit.exceptions import (
+from pyftpfs.connection_parameters import ConnectionParameters
+from pyftpfs.exceptions import (
     FTPError,
     FTPPathError,
     FTPPathNotAbsoluteError,
 )
-from pyftpkit.ftpfs import (
+from pyftpfs.ftpfs import (
     FTPEntryType,
     FTPFileSystem,
     FTPPath,
@@ -107,7 +107,7 @@ async def drain_async_iterator(iterator):
 
 def mock_list_retrbinary(mocker, entries, encoding="utf-8"):
     """Helper to stub LIST responses for retrbinary."""
-    retrbinary_mock = mocker.patch("pyftpkit.ftpfs.FTP.retrbinary")
+    retrbinary_mock = mocker.patch("pyftpfs.ftpfs.FTP.retrbinary")
 
     def _emit(_command, callback, blocksize=8192, rest=None):
         for entry in entries:
@@ -185,7 +185,7 @@ async def test_list_directory(caplog, ftp_server, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             directories, non_directories = await list_directory(ftp_filesystem, root)
 
             assert collections.Counter(directories) == collections.Counter(
@@ -214,7 +214,7 @@ async def test_list_directory_accepts_pathlike_root(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             async for entry in ftp_filesystem.listdir(root):
                 if entry.is_dir():
                     directories.append(entry.entry_path)
@@ -234,7 +234,7 @@ async def test_list_directory_with_error(caplog, ftp_server, connection_paramete
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await list_directory(ftp_filesystem, path)
 
@@ -273,7 +273,7 @@ async def test_list_directory_invalid_path(
         mocker.patch.object(ftp_filesystem, "_pool", mocker.MagicMock(acquire=_acquire))
 
         path = {}
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await drain_async_iterator(ftp_filesystem.listdir(path))
 
@@ -287,7 +287,7 @@ async def test_list_directory_invalid_path(
         assert message in str(error.value)
 
         path = "\t\t"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await drain_async_iterator(ftp_filesystem.listdir(path))
 
@@ -298,7 +298,7 @@ async def test_list_directory_invalid_path(
         assert message in str(error.value)
 
         path = "not/from/root"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathNotAbsoluteError) as error:
                 await drain_async_iterator(ftp_filesystem.listdir(path))
 
@@ -315,7 +315,7 @@ async def test_list_directory_relative_segments(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await list_directory(ftp_filesystem, path)
 
@@ -380,13 +380,13 @@ async def test_list_directory_parse_error_wrapped(
         raise KeyError("listing parser failure")
         yield
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
 
     path = "/"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await drain_async_iterator(ftp_filesystem.listdir(path))
 
@@ -422,7 +422,7 @@ async def test_list_directory_bad_entry(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             directories, non_directories = await list_directory(ftp_filesystem, root)
 
     message = "Skipping bad symlink with empty target: {0!r}".format(empty_target_entry)
@@ -448,7 +448,7 @@ async def test_list_directory_logs_when_entry_has_missing_size(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             async for item in ftp_filesystem.listdir(root):
                 collected_entries.append(item)
 
@@ -471,7 +471,7 @@ async def test_list_directory_logs_when_entry_has_no_value(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             directories, non_directories = await list_directory(ftp_filesystem, root)
 
     assert directories == []
@@ -540,7 +540,7 @@ async def test_list_directory_decodes_with_fallback_encoding(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.WARNING, logger="pyftpkit"):
+        with caplog.at_level(logging.WARNING, logger="pyftpfs"):
             directories, non_directories = await list_directory(ftp_filesystem, root)
 
     assert directories == []
@@ -682,7 +682,7 @@ async def test_walk_with_minimal_queue_capacity_traverses_deep_tree(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             collected_dirs, collected_files = await asyncio.wait_for(
                 _collect_walk(ftp_filesystem, root), timeout=10
             )
@@ -724,12 +724,12 @@ async def test_walk_no_permission(
         raise PermissionError("permission denied during listing")
         yield
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
 
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 async for _, _ in ftp_filesystem.walk(str(root)):
                     pass
@@ -747,7 +747,7 @@ async def test_walk_invalid_path(caplog, connection_parameters):
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
         path = {}
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await drain_async_iterator(ftp_filesystem.walk(path))
 
@@ -761,7 +761,7 @@ async def test_walk_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "\t\t"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await drain_async_iterator(ftp_filesystem.walk(path))
 
@@ -772,7 +772,7 @@ async def test_walk_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "not/from/root"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathNotAbsoluteError) as error:
                 await drain_async_iterator(ftp_filesystem.walk(path))
 
@@ -789,7 +789,7 @@ async def test_walk_relative_segments(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await drain_async_iterator(ftp_filesystem.walk(path))
 
@@ -875,7 +875,7 @@ async def test_walk_skips_symlink_cycles(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             output = await asyncio.wait_for(
                 _collect_walk_entries(ftp_filesystem, "/data"), timeout=2
             )
@@ -929,14 +929,14 @@ async def test_walk_queue_full_does_not_hang(mocker, connection_parameters, capl
         raise RuntimeError("listing worker failed")
         yield
 
-    mocker.patch("pyftpkit.ftpfs.asyncio.Queue", side_effect=_queue_factory)
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.asyncio.Queue", side_effect=_queue_factory)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
 
     path = "/"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await asyncio.wait_for(
                     drain_async_iterator(ftp_filesystem.walk(path)), timeout=2
@@ -989,7 +989,7 @@ async def test_walk_discovery_queue_full_does_not_hang(mocker, connection_parame
             connection_parameters=connection_parameters, executor=executor
         )
         mocker.patch.object(ftp_filesystem, "_pool", _FakePool(executor))
-        mocker.patch("pyftpkit.ftpfs.asyncio.Queue", side_effect=_queue_factory)
+        mocker.patch("pyftpfs.ftpfs.asyncio.Queue", side_effect=_queue_factory)
         mocker.patch.object(ftp_filesystem, "_listdir", _listdir)
 
         output = []
@@ -1028,7 +1028,7 @@ async def test_walk_drains_output_queue_after_timeout(mocker, connection_paramet
             connection_parameters=connection_parameters, executor=executor
         )
         mocker.patch.object(ftp_filesystem, "_pool", _FakePool(executor))
-        mocker.patch("pyftpkit.ftpfs.asyncio.wait_for", new=_wait_for_timeout)
+        mocker.patch("pyftpfs.ftpfs.asyncio.wait_for", new=_wait_for_timeout)
         mocker.patch.object(ftp_filesystem, "_listdir", _listdir)
 
         output = []
@@ -1084,11 +1084,11 @@ async def test_walk_drains_output_queue_exception_after_timeout(
             connection_parameters=connection_parameters, executor=executor
         )
         mocker.patch.object(ftp_filesystem, "_pool", _FakePool(executor))
-        mocker.patch("pyftpkit.ftpfs.asyncio.Queue", side_effect=_queue_factory)
-        mocker.patch("pyftpkit.ftpfs.asyncio.wait_for", new=_wait_for_timeout)
+        mocker.patch("pyftpfs.ftpfs.asyncio.Queue", side_effect=_queue_factory)
+        mocker.patch("pyftpfs.ftpfs.asyncio.wait_for", new=_wait_for_timeout)
         mocker.patch.object(ftp_filesystem, "_listdir", _listdir)
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await drain_async_iterator(ftp_filesystem.walk("/root"))
 
@@ -1105,7 +1105,7 @@ async def test_walk_was_cancelled(connection_parameters, caplog):
     ) as ftp_filesystem:
         task = asyncio.create_task(drain_async_iterator(ftp_filesystem.walk(path)))
         await asyncio.sleep(0.01)
-        with caplog.at_level(logging.WARNING, logger="pyftpkit"):
+        with caplog.at_level(logging.WARNING, logger="pyftpfs"):
             task.cancel()
             with pytest.raises(asyncio.CancelledError) as error:
                 await task
@@ -1128,8 +1128,8 @@ async def test_walk_cancel_timeout_logs_warning(mocker, connection_parameters, c
             raise asyncio.TimeoutError
         return await real_wait_for(awaitable, timeout, *args, **kwargs)
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_slow_listdir)
-    mocker.patch("pyftpkit.ftpfs.asyncio.wait_for", new=_fake_wait_for)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_slow_listdir)
+    mocker.patch("pyftpfs.ftpfs.asyncio.wait_for", new=_fake_wait_for)
 
     path = "/"
     async with FTPFileSystem(
@@ -1137,7 +1137,7 @@ async def test_walk_cancel_timeout_logs_warning(mocker, connection_parameters, c
     ) as ftp_filesystem:
         task = asyncio.create_task(drain_async_iterator(ftp_filesystem.walk(path)))
         await asyncio.sleep(0.05)
-        with caplog.at_level(logging.WARNING, logger="pyftpkit"):
+        with caplog.at_level(logging.WARNING, logger="pyftpfs"):
             task.cancel()
             with pytest.raises(asyncio.CancelledError) as error:
                 await task
@@ -1154,13 +1154,13 @@ async def test_walk_worker_error_propagates(mocker, connection_parameters, caplo
         raise RuntimeError("listing worker failed")
         yield
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_delayed_error)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_delayed_error)
 
     path = "/"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await drain_async_iterator(ftp_filesystem.walk(path))
 
@@ -1206,7 +1206,7 @@ async def test_walk_worker_error_propagates_when_output_queue_full(
 
         mocker.patch("asyncio.Queue.put_nowait", new=_put_nowait)
         mocker.patch.object(ftp_filesystem, "_listdir", _listdir)
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await drain_async_iterator(ftp_filesystem.walk("/root"))
 
@@ -1250,10 +1250,10 @@ async def test_walk_exception_items_mark_task_done(
             connection_parameters=connection_parameters, executor=executor
         )
         mocker.patch.object(ftp_filesystem, "_pool", _FakePool(executor))
-        mocker.patch("pyftpkit.ftpfs.asyncio.Queue", new=_QueueSpy)
+        mocker.patch("pyftpfs.ftpfs.asyncio.Queue", new=_QueueSpy)
         mocker.patch.object(ftp_filesystem, "_listdir", _listdir)
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await drain_async_iterator(ftp_filesystem.walk("/root"))
 
@@ -1310,9 +1310,9 @@ async def test_walk_output_queue_full_fails_fast(
             connection_parameters=connection_parameters, executor=executor
         )
         mocker.patch.object(ftp_filesystem, "_pool", _FakePool(executor))
-        mocker.patch("pyftpkit.ftpfs.asyncio.Queue", new=_QueueWrapper)
+        mocker.patch("pyftpfs.ftpfs.asyncio.Queue", new=_QueueWrapper)
         mocker.patch.object(ftp_filesystem, "_listdir", _listdir)
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await drain_async_iterator(ftp_filesystem.walk("/root"))
 
@@ -1382,8 +1382,8 @@ async def test_walk_cancels_join_task_on_close(mocker, connection_parameters):
             connection_parameters=connection_parameters, executor=executor
         )
         mocker.patch.object(ftp_filesystem, "_pool", _FakePool(executor))
-        mocker.patch("pyftpkit.ftpfs.asyncio.Queue", new=_QueueJoinSpy)
-        mocker.patch("pyftpkit.ftpfs.asyncio.create_task", new=_create_task_spy)
+        mocker.patch("pyftpfs.ftpfs.asyncio.Queue", new=_QueueJoinSpy)
+        mocker.patch("pyftpfs.ftpfs.asyncio.create_task", new=_create_task_spy)
         mocker.patch.object(ftp_filesystem, "_listdir", _listdir)
 
         iterator = ftp_filesystem.walk("/root")
@@ -1405,8 +1405,8 @@ async def test_walk_stop_event_breaks_worker(connection_parameters, mocker):
         return
         yield
 
-    mocker.patch("pyftpkit.ftpfs.asyncio.Event", new=_AlwaysSetEvent)
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.asyncio.Event", new=_AlwaysSetEvent)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
 
     path = "/"
     async with FTPFileSystem(
@@ -1450,11 +1450,11 @@ async def test_walk_stop_event_breaks_main_loop(connection_parameters, mocker, c
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        mocker.patch("pyftpkit.ftpfs.asyncio.Queue", new=_QueueWrapper)
-        mocker.patch("pyftpkit.ftpfs.asyncio.wait_for", new=_slow_wait_for)
-        mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+        mocker.patch("pyftpfs.ftpfs.asyncio.Queue", new=_QueueWrapper)
+        mocker.patch("pyftpfs.ftpfs.asyncio.wait_for", new=_slow_wait_for)
+        mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await drain_async_iterator(ftp_filesystem.walk(path))
 
@@ -1489,7 +1489,7 @@ async def test_walk_drain_output_queue(mocker, ftp_server, connection_parameters
         async for entry in original_listdir(self, path, ftp=ftp_connection):
             yield entry
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
 
     output = []
 
@@ -1519,7 +1519,7 @@ async def test_makedirs_invalid_paths(caplog, connection_parameters):
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
         paths = object()
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(TypeError) as error:
                 await ftp_filesystem.makedirs(paths)
 
@@ -1535,7 +1535,7 @@ async def test_makedirs_invalid_paths(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = {}
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.makedirs([path])
 
@@ -1549,7 +1549,7 @@ async def test_makedirs_invalid_paths(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "\t\t"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.makedirs([path])
 
@@ -1560,7 +1560,7 @@ async def test_makedirs_invalid_paths(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "not/from/root"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathNotAbsoluteError) as error:
                 await ftp_filesystem.makedirs([path])
 
@@ -1591,7 +1591,7 @@ async def test_makedirs_relative_segments(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.makedirs([path])
 
@@ -1624,14 +1624,14 @@ async def test_makedirs_current_working_directory_non_permission_error(
     caplog, mocker, connection_parameters
 ):
     mocker.patch(
-        "pyftpkit.ftpfs.FTP.cwd", side_effect=ftplib.error_temp("temporary failure")
+        "pyftpfs.ftpfs.FTP.cwd", side_effect=ftplib.error_temp("temporary failure")
     )
 
     path = "/test"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.makedirs([path])
 
@@ -1647,17 +1647,17 @@ async def test_makedirs_make_directory_permission_error_current_working_director
     caplog, mocker, connection_parameters
 ):
     mocker.patch(
-        "pyftpkit.ftpfs.FTP.cwd", side_effect=ftplib.error_perm("permission denied")
+        "pyftpfs.ftpfs.FTP.cwd", side_effect=ftplib.error_perm("permission denied")
     )
     mocker.patch(
-        "pyftpkit.ftpfs.FTP.mkd", side_effect=ftplib.error_perm("permission denied")
+        "pyftpfs.ftpfs.FTP.mkd", side_effect=ftplib.error_perm("permission denied")
     )
 
     path = "/test"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.makedirs([path])
 
@@ -1673,17 +1673,17 @@ async def test_makedirs_make_directory_non_permission_error_current_directory_fa
     caplog, mocker, connection_parameters
 ):
     mocker.patch(
-        "pyftpkit.ftpfs.FTP.cwd", side_effect=ftplib.error_perm("permission denied")
+        "pyftpfs.ftpfs.FTP.cwd", side_effect=ftplib.error_perm("permission denied")
     )
     mocker.patch(
-        "pyftpkit.ftpfs.FTP.mkd", side_effect=ftplib.error_temp("temporary failure")
+        "pyftpfs.ftpfs.FTP.mkd", side_effect=ftplib.error_temp("temporary failure")
     )
 
     path = "/test"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.makedirs([path])
 
@@ -1700,7 +1700,7 @@ async def test_makedirs_creates_directories(caplog, ftp_server, connection_param
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             await ftp_filesystem.makedirs("/1")
             await ftp_filesystem.makedirs("/1/2/3")
             await ftp_filesystem.makedirs(
@@ -1749,7 +1749,7 @@ async def test_makedirs_no_permission(caplog, ftp_server):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.makedirs(path)
 
@@ -1771,7 +1771,7 @@ async def test_remove_deletes_file(caplog, ftp_server, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             await ftp_filesystem.rm(ftp_path)
 
     message = "Attempting to delete: {0!r}".format(ftp_path)
@@ -1790,7 +1790,7 @@ async def test_remove_accepts_pathlike_file(caplog, ftp_server, connection_param
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             await ftp_filesystem.rm(ftp_path)
 
     assert not path.exists()
@@ -1811,7 +1811,7 @@ async def test_remove_when_path_does_not_exist(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rm(path)
 
@@ -1828,7 +1828,7 @@ async def test_remove_root_guard(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(ValueError) as error:
                 await ftp_filesystem.rm(path)
 
@@ -1847,7 +1847,7 @@ async def test_remove_root_guard_normalized(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rm(path)
 
@@ -1866,7 +1866,7 @@ async def test_remove_invalid_path(caplog, connection_parameters):
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
         path = {}
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rm(path)
 
@@ -1880,7 +1880,7 @@ async def test_remove_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "\t\t"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rm(path)
 
@@ -1891,7 +1891,7 @@ async def test_remove_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "not/from/root"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathNotAbsoluteError) as error:
                 await ftp_filesystem.rm(path)
 
@@ -1908,7 +1908,7 @@ async def test_remove_relative_segments(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rm(path)
 
@@ -1941,7 +1941,7 @@ async def test_remove_tree_invalid_path(caplog, connection_parameters):
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
         path = {}
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -1955,7 +1955,7 @@ async def test_remove_tree_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "\t\t"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -1966,7 +1966,7 @@ async def test_remove_tree_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "not/from/root"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathNotAbsoluteError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -1983,7 +1983,7 @@ async def test_remove_tree_relative_segments(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -2002,7 +2002,7 @@ async def test_remove_tree_root_guard(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(ValueError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -2060,9 +2060,9 @@ async def test_remove_tree_file_delete_error_wrapped(
             entry_type=FTPEntryType.FILE,
         )
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
     mocker.patch(
-        "pyftpkit.ftpfs.FTP.delete",
+        "pyftpfs.ftpfs.FTP.delete",
         side_effect=ftplib.error_perm("permission denied"),
     )
 
@@ -2070,7 +2070,7 @@ async def test_remove_tree_file_delete_error_wrapped(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -2089,16 +2089,16 @@ async def test_remove_tree_directory_remove_error_wrapped(
         if False:
             yield
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
     mocker.patch(
-        "pyftpkit.ftpfs.FTP.rmd", side_effect=ftplib.error_perm("permission denied")
+        "pyftpfs.ftpfs.FTP.rmd", side_effect=ftplib.error_perm("permission denied")
     )
 
     path = "/root"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -2117,13 +2117,13 @@ async def test_remove_tree_unexpected_error_wrapped(
         raise KeyError("unexpected listing parser failure")
         yield
 
-    mocker.patch("pyftpkit.ftpfs.FTPFileSystem._listdir", new=_listdir)
+    mocker.patch("pyftpfs.ftpfs.FTPFileSystem._listdir", new=_listdir)
 
     path = "/root"
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rmtree(path)
 
@@ -2208,7 +2208,7 @@ async def test_remove_tree_deletes_directories_and_files(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             await ftp_filesystem.rmtree(path)
 
     for directory_path in expected_directories:
@@ -2244,7 +2244,7 @@ async def test_remove_tree_no_permission(caplog, ftp_server):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rmtree(ftp_path)
 
@@ -2261,7 +2261,7 @@ async def test_remove_tree2_invalid_path(caplog, connection_parameters):
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
         path = {}
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rmtree2(path)
 
@@ -2275,7 +2275,7 @@ async def test_remove_tree2_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "\t\t"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rmtree2(path)
 
@@ -2286,7 +2286,7 @@ async def test_remove_tree2_invalid_path(caplog, connection_parameters):
         assert message in str(error.value)
 
         path = "not/from/root"
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathNotAbsoluteError) as error:
                 await ftp_filesystem.rmtree2(path)
 
@@ -2303,7 +2303,7 @@ async def test_remove_tree2_relative_segments(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPPathError) as error:
                 await ftp_filesystem.rmtree2(path)
 
@@ -2416,7 +2416,7 @@ async def test_remove_tree2_rejects_entries_outside_root(
             ftp_filesystem, "walk", types.MethodType(_fake_walk, ftp_filesystem)
         )
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rmtree2("/root")
 
@@ -2435,7 +2435,7 @@ async def test_remove_tree2_root_guard(caplog, connection_parameters):
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(ValueError) as error:
                 await ftp_filesystem.rmtree2(path)
 
@@ -2497,7 +2497,7 @@ async def test_remove_tree2_removes_tree_with_spaces(
     async with FTPFileSystem(
         connection_parameters=connection_parameters
     ) as ftp_filesystem:
-        with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+        with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
             await ftp_filesystem.rmtree2(path)
 
     for directory_path in expected_directories:
@@ -2646,7 +2646,7 @@ async def test_remove_tree2_propagates_walk_error(
             ftp_filesystem, "walk", types.MethodType(_fake_walk, ftp_filesystem)
         )
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(RuntimeError) as error:
                 await ftp_filesystem.rmtree2("/root")
 
@@ -2705,7 +2705,7 @@ async def test_remove_tree2_propagates_rm_error(
             ftp_filesystem, "_rm", types.MethodType(_fake_rm, ftp_filesystem)
         )
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError, match="simulated removal failure"):
                 await ftp_filesystem.rmtree2("/root")
 
@@ -2773,7 +2773,7 @@ async def test_remove_tree2_root_branch_strips_leading_separator(
         mocker.patch.object(
             ftp_filesystem, "_rm", types.MethodType(_fake_rm, ftp_filesystem)
         )
-        mocker.patch("pyftpkit.ftpfs.posixpath.normpath", new=_fake_normpath)
+        mocker.patch("pyftpfs.ftpfs.posixpath.normpath", new=_fake_normpath)
 
         await ftp_filesystem.rmtree2(posixpath.sep)
 
@@ -2841,7 +2841,7 @@ async def test_remove_tree2_skips_empty_and_root_paths(
         mocker.patch.object(
             ftp_filesystem, "_rm", types.MethodType(_fake_rm, ftp_filesystem)
         )
-        mocker.patch("pyftpkit.ftpfs.PathTrie", new=_DummyTrie)
+        mocker.patch("pyftpfs.ftpfs.PathTrie", new=_DummyTrie)
 
         await ftp_filesystem.rmtree2("/root")
 
@@ -2908,9 +2908,9 @@ async def test_remove_tree2_directory_remove_error_wrapped(
         mocker.patch.object(
             ftp_filesystem, "_rm", types.MethodType(_fake_rm, ftp_filesystem)
         )
-        mocker.patch("pyftpkit.ftpfs.PathTrie", new=_DummyTrie)
+        mocker.patch("pyftpfs.ftpfs.PathTrie", new=_DummyTrie)
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rmtree2("/root")
 
@@ -2977,7 +2977,7 @@ async def test_remove_tree2_target_directory_remove_error_wrapped(
             ftp_filesystem, "_rm", types.MethodType(_fake_rm, ftp_filesystem)
         )
 
-        with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+        with caplog.at_level(logging.ERROR, logger="pyftpfs"):
             with pytest.raises(FTPError) as error:
                 await ftp_filesystem.rmtree2("/root")
 

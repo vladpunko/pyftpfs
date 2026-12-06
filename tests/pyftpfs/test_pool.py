@@ -10,10 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from pyftpkit._ftp import FTP
-from pyftpkit._pool import FTPPoolExecutor
-from pyftpkit.connection_parameters import ConnectionParameters
-from pyftpkit.exceptions import FTPError
+from pyftpfs._ftp import FTP
+from pyftpfs._pool import FTPPoolExecutor
+from pyftpfs.connection_parameters import ConnectionParameters
+from pyftpfs.exceptions import FTPError
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def connection_parameters(
 def test_connect_raises_error_and_logs(caplog, connection_parameters):
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(FTPError) as error:
             pool._connect()
 
@@ -60,7 +60,7 @@ def test_connect_logs_success(caplog, connection_parameters, ftp_server):
     connection_parameters.port = ftp_server.port
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+    with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
         pool._connect()
 
     message = "FTP connection has been created: {0!s}:{1!s}".format(
@@ -91,7 +91,7 @@ async def test_open_initializes_pool_and_logs(
     connection_parameters.port = ftp_server.port
     expected_size = max(1, connection_parameters.max_connections)
 
-    with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+    with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
         async with FTPPoolExecutor(connection_parameters=connection_parameters) as pool:
             assert pool._pool.qsize() == expected_size
             assert len(pool._connections) == expected_size
@@ -108,11 +108,11 @@ async def test_open_times_out_and_logs_error(mocker, caplog, connection_paramete
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
     mocker.patch.object(pool, "_connect", return_value=FTP())
     wait_for_mock = mocker.patch(
-        "pyftpkit._pool.asyncio.wait_for",
+        "pyftpfs._pool.asyncio.wait_for",
         side_effect=asyncio.TimeoutError(),
     )
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(FTPError) as error:
             await pool.open()
 
@@ -130,11 +130,11 @@ async def test_open_wraps_unexpected_error(caplog, mocker, connection_parameters
     def _connect(*args, **kwargs):
         raise ValueError("unexpected connection error")
 
-    mocker.patch("pyftpkit._pool.FTPPoolExecutor._connect", new=_connect)
+    mocker.patch("pyftpfs._pool.FTPPoolExecutor._connect", new=_connect)
 
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(FTPError) as error:
             await pool.open()
 
@@ -157,7 +157,7 @@ async def test_open_closes_connections_after_error(
     mocker.patch.object(pool, "_connect", connect_mock)
     close_mock = mocker.patch.object(pool, "_close_connection")
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(FTPError) as error:
             await pool.open()
 
@@ -175,7 +175,7 @@ async def test_open_does_not_reinitialize_when_called_twice(
 ):
     connection_parameters.max_connections = 2
 
-    connect_mock = mocker.patch("pyftpkit._pool.FTPPoolExecutor._connect")
+    connect_mock = mocker.patch("pyftpfs._pool.FTPPoolExecutor._connect")
 
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
     await pool.open()
@@ -213,7 +213,7 @@ async def test_open_returns_early_when_double_checked_lock_detects_open_pool(
 async def test_get_raises_when_pool_missing(caplog, connection_parameters):
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(RuntimeError) as error:
             await pool.get()
 
@@ -234,7 +234,7 @@ async def test_release_logs_warning_when_pool_missing(
     ftp_connection = pool._connect()
     close_mock = mocker.patch.object(pool, "_close_connection")
 
-    with caplog.at_level(logging.WARNING, logger="pyftpkit"):
+    with caplog.at_level(logging.WARNING, logger="pyftpfs"):
         await pool.release(ftp_connection)
 
     message = "No active connection pool available to release the FTP connection."
@@ -255,7 +255,7 @@ async def test_release_logs_warning_for_untracked_connection(
     ftp_connection = pool._connect()
     close_mock = mocker.patch.object(pool, "_close_connection")
 
-    with caplog.at_level(logging.WARNING, logger="pyftpkit"):
+    with caplog.at_level(logging.WARNING, logger="pyftpfs"):
         await pool.release(ftp_connection)
 
     message = "Released FTP connection was not tracked."
@@ -288,7 +288,7 @@ def test_close_connection_raises_when_quit_and_close_fail(
 
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(FTPError) as error:
             pool._close_connection(ftp_mock)
 
@@ -351,7 +351,7 @@ def test_close_connection_closes_when_file_handle_is_invalid(
 async def test_close_raises_when_pool_missing(caplog, connection_parameters):
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(RuntimeError) as error:
             await pool.close()
 
@@ -365,7 +365,7 @@ async def test_close_raises_when_pool_missing(caplog, connection_parameters):
 @pytest.mark.asyncio
 async def test_close_does_not_close_twice(mocker, ftp_server, connection_parameters):
     close_connection_mock = mocker.patch(
-        "pyftpkit._pool.FTPPoolExecutor._close_connection"
+        "pyftpfs._pool.FTPPoolExecutor._close_connection"
     )
 
     connection_parameters.host = ftp_server.host
@@ -386,7 +386,7 @@ async def test_close_logs_and_clears_pool(caplog, ftp_server, connection_paramet
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
     await pool.open()
 
-    with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+    with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
         await pool.close()
 
     message = "All FTP connections in the pool and tracked set have been closed."
@@ -481,7 +481,7 @@ async def test_close_logs_close_errors(mocker, caplog, connection_parameters):
     )
     mocker.patch.object(loop, "run_in_executor", run_in_executor_mock)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         await pool.close()
 
     close_mock.assert_called_once_with(ftp_mock)
@@ -586,7 +586,7 @@ async def test_open_logs_generic_error(mocker, caplog, connection_parameters):
         "asyncio.gather", side_effect=RuntimeError("unexpected gather error")
     )
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(FTPError) as error:
             await pool.open()
 
@@ -603,7 +603,7 @@ async def test_open_logs_generic_error(mocker, caplog, connection_parameters):
 async def test_ensure_lock_creates_new_lock(caplog, connection_parameters):
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.DEBUG, logger="pyftpkit"):
+    with caplog.at_level(logging.DEBUG, logger="pyftpfs"):
         pool._ensure_lock()
 
     message = "A new pool lock has been created and bound to the current event loop."
@@ -615,7 +615,7 @@ async def test_ensure_lock_creates_new_lock(caplog, connection_parameters):
 def test_ensure_lock_raises_without_running_loop(caplog, connection_parameters):
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(RuntimeError) as error:
             pool._ensure_lock()
 
@@ -728,7 +728,7 @@ async def test_release_raises_when_queue_put_fails_with_open_loop(
     pool._pool.put.side_effect = RuntimeError("queue put failed during release")
     mocker.patch("asyncio.get_running_loop", return_value=_Loop())
 
-    with caplog.at_level(logging.WARNING, logger="pyftpkit"):
+    with caplog.at_level(logging.WARNING, logger="pyftpfs"):
         with pytest.raises(RuntimeError) as error:
             await pool.release(ftp_connection_mock)
 
@@ -837,7 +837,7 @@ def test_close_connection_raises_when_socket_stream_close_fails(
 
     pool = FTPPoolExecutor(connection_parameters=connection_parameters)
 
-    with caplog.at_level(logging.ERROR, logger="pyftpkit"):
+    with caplog.at_level(logging.ERROR, logger="pyftpfs"):
         with pytest.raises(FTPError) as error:
             pool._close_connection(ftp_connection_mock)
 

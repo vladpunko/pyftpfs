@@ -13,7 +13,7 @@
 
 #include "pathtrie.h"
 
-namespace pyftpkit {
+namespace pyftpfs {
 
 struct PathTrieStackFrame {
     const TrieNode *node;
@@ -35,6 +35,6 @@ protected:
     void PushFrame(const TrieNode *node, const std::string &prefix);
 };
 
-} // namespace pyftpkit
+} // namespace pyftpfs
 
 #endif
