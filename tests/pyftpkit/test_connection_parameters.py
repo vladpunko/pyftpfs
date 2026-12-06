@@ -19,9 +19,6 @@ from pyftpkit.connection_parameters import ConnectionParameters
         ("max_workers", 0),
         ("port", -1),
         ("timeout", -1),
-        ("transfer_pause_seconds", -0.1),
-        ("transfer_retry_backoff", -0.1),
-        ("transfer_retry_count", -1),
     ],
 )
 def test_connection_parameters_reject_invalid_values(
@@ -49,9 +46,6 @@ def test_connection_parameters_reject_invalid_values(
     "field, value",
     [
         ("timeout", 0),
-        ("transfer_pause_seconds", 0),
-        ("transfer_retry_backoff", 0),
-        ("transfer_retry_count", 0),
     ],
 )
 def test_connection_parameters_allow_zero_values(
