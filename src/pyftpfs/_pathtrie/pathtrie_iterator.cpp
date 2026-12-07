@@ -35,10 +35,18 @@ PathTrieIterator::Next()
     // Throw if the trie changed since this iterator was created.
     EnsureIteratorValid();
 
-    auto path = NextPath();
-    exhausted_ = !path;
+    try {
+        auto path = NextPath();
+        exhausted_ = !path;
 
-    return path;
+        return path;
+    } catch (...) {
+        // Path or stack growth can throw after advancing the traversal state.
+        // Exhaust the iterator to prevent resuming from an inconsistent state.
+        exhausted_ = true;
+
+        throw;
+    }
 }
 
 void
