@@ -18,7 +18,7 @@ namespace py = pybind11;
 namespace {
 
 // Returns the next path and ends iteration when no paths remain.
-std::string
+py::object
 NextPathOrStopIteration(pyftpfs::PathTrieIterator &iterator)
 {
     auto path = iterator.Next();
@@ -26,7 +26,15 @@ NextPathOrStopIteration(pyftpfs::PathTrieIterator &iterator)
         throw py::stop_iteration();
     }
 
-    return std::move(*path);
+    // Convert before returning so a failed conversion can retry this path.
+    try {
+        return py::cast(*path);
+    } catch (...) {
+        // The iterator has advanced, so keep this path for the next call.
+        iterator.RestorePendingPath(std::move(*path));
+
+        throw;
+    }
 }
 
 } // namespace

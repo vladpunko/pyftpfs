@@ -29,6 +29,9 @@ public:
     // Returns the next path if one remains, or an empty result otherwise.
     std::optional<std::string> Next();
 
+    // Puts the path back so the iterator can yield it on the next call.
+    void RestorePendingPath(std::string path) noexcept;
+
 protected:
     const PathTrie &trie_;
 
@@ -61,6 +64,9 @@ protected:
 private:
     // Keeps the iterator exhausted even if the trie changes later.
     bool exhausted_{false};
+
+    // Keeps the path if conversion to a string fails.
+    std::optional<std::string> pending_path_;
 };
 
 } // namespace pyftpfs

@@ -35,6 +35,15 @@ PathTrieIterator::Next()
     // Throw if the trie changed since this iterator was created.
     EnsureIteratorValid();
 
+    // Retry the saved path before advancing the traversal again.
+    if (pending_path_) {
+        auto path = std::move(pending_path_);
+        // Clear the slot so the path is returned only once.
+        pending_path_.reset();
+
+        return path;
+    }
+
     try {
         auto path = NextPath();
         exhausted_ = !path;
@@ -47,6 +56,12 @@ PathTrieIterator::Next()
 
         throw;
     }
+}
+
+void
+PathTrieIterator::RestorePendingPath(std::string path) noexcept
+{
+    pending_path_ = std::move(path);
 }
 
 void
