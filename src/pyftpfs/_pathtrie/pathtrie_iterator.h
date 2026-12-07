@@ -16,6 +16,10 @@ namespace pyftpfs {
 class PathTrieIterator {
 public:
     explicit PathTrieIterator(const PathTrie &trie);
+
+    // Preserves the traversal state when this iterator is moved.
+    PathTrieIterator(PathTrieIterator &&) = default;
+
     // Allows derived iterators to be deleted through a base-class pointer.
     virtual ~PathTrieIterator() = default;
 
@@ -53,6 +57,10 @@ protected:
 
     // Appends a segment to the current path, adding a separator when needed.
     void AppendPathSegment(std::string_view segment);
+
+private:
+    // Keeps the iterator exhausted even if the trie changes later.
+    bool exhausted_{false};
 };
 
 } // namespace pyftpfs

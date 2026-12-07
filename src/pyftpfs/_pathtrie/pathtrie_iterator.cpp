@@ -27,10 +27,17 @@ PathTrieIterator::AsIterator()
 std::optional<std::string>
 PathTrieIterator::Next()
 {
+    if (exhausted_) {
+        return std::nullopt;
+    }
+
     // Throw if the trie changed since this iterator was created.
     EnsureIteratorValid();
 
-    return NextPath();
+    auto path = NextPath();
+    exhausted_ = !path;
+
+    return path;
 }
 
 void

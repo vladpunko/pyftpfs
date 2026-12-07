@@ -22,24 +22,35 @@ PathTrie::~PathTrie()
 void
 PathTrie::DestroyTrieNodesIteratively(std::unique_ptr<TrieNode> &root)
 {
-    // Moving children to the work stack before destroying their parent prevents
-    // recursive cleanup and stack overflow on very deep paths.
-    std::vector<std::unique_ptr<TrieNode>> pending;
-    if (root) {
-        pending.push_back(std::move(root));
+    if (!root) {
+        return;
     }
 
+    std::vector<TrieNode *> pending;
+    pending.push_back(root.get());
+
+    // Traverse the tree while it still owns every node so the work stack can grow.
+    // An allocation failure then leaves the tree intact.
     while (!pending.empty()) {
-        // Move ownership of the node to `current` before processing its children.
-        auto current = std::move(pending.back());
-        pending.pop_back();  // safely remove the moved-from entry from the work stack
-
-        // Transfer each child to the work stack.
+        TrieNode *current = pending.back();
+        pending.pop_back();
         for (auto &entry : current->children) {
-            pending.push_back(std::move(entry.second));
+            pending.push_back(entry.second.get());
         }
+    }
 
+    pending.clear();  // retain capacity for the destruction pass
+    pending.push_back(root.release());
+
+    // Reuse the capacity grown by the first traversal to avoid allocations here.
+    while (!pending.empty()) {
+        TrieNode *current = pending.back();
+        pending.pop_back();
+        for (auto &entry : current->children) {
+            pending.push_back(entry.second.release());
+        }
         current->children.clear();
+        delete current;
     }
 }
 
@@ -84,9 +95,9 @@ PathTrie::Insert(const std::string &path)
     ++mutation_version_;
 
     // Absolute paths enter the root segment before processing other segments.
-    const bool isAbsolute = path.front() == kPathSeparator.front();
+    const bool is_absolute = path.front() == kPathSeparator.front();
     TrieNode *node = root_.get();
-    if (isAbsolute) {
+    if (is_absolute) {
         node = FindOrCreateChild(node, kPathSeparator);
     }
 
