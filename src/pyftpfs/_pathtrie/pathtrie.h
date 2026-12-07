@@ -48,6 +48,13 @@ using TrieChildren =
     std::map<std::string, std::unique_ptr<TrieNode>, PathSegmentComparator>;
 
 struct TrieNode {
+    // Lets cleanup walk toward the root without a stack.
+    TrieNode *parent{nullptr};
+
+    // Lets cleanup erase this node directly from its parent's map.
+    TrieChildren::iterator parent_entry{};
+
+    // Owns this node's child nodes, keyed by path segment.
     TrieChildren children;
 };
 
@@ -69,12 +76,13 @@ public:
     std::vector<std::string> GetAllUniquePaths() const;
 
 private:
+    // Holds all paths, with absolute paths nested below the `/` child.
     std::unique_ptr<TrieNode> root_;
 
     // Incremented by each `Insert()` and `Clear()` call so iterators detect changes.
     std::uint64_t mutation_version_{0};
 
-    // Destroys trie nodes iteratively to avoid stack overflow on deep paths.
+    // Destroys trie nodes iteratively without recursion or heap allocation.
     static void DestroyTrieNodesIteratively(std::unique_ptr<TrieNode> &root);
 
     // Returns the child for segment, creating it if needed.

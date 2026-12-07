@@ -22,35 +22,29 @@ PathTrie::~PathTrie()
 void
 PathTrie::DestroyTrieNodesIteratively(std::unique_ptr<TrieNode> &root)
 {
-    if (!root) {
-        return;
-    }
+    TrieNode *current = root.get();
+    // Delete leaves and continue upward through their parent links.
+    while (current != nullptr) {
+        if (!current->children.empty()) {
+            // Descend until the node is a leaf to avoid recursive destruction.
+            current = current->children.begin()->second.get();
 
-    std::vector<TrieNode *> pending;
-    pending.push_back(root.get());
-
-    // Traverse the tree while it still owns every node so the work stack can grow.
-    // An allocation failure then leaves the tree intact.
-    while (!pending.empty()) {
-        TrieNode *current = pending.back();
-        pending.pop_back();
-        for (auto &entry : current->children) {
-            pending.push_back(entry.second.get());
+            continue;
         }
-    }
 
-    pending.clear();  // retain capacity for the destruction pass
-    pending.push_back(root.release());
+        // The root has no parent entry, so destroy it to finish cleanup.
+        if (current == root.get()) {
+            root.reset();
+            current = nullptr;
 
-    // Reuse the capacity grown by the first traversal to avoid allocations here.
-    while (!pending.empty()) {
-        TrieNode *current = pending.back();
-        pending.pop_back();
-        for (auto &entry : current->children) {
-            pending.push_back(entry.second.release());
+            continue;
         }
-        current->children.clear();
-        delete current;
+
+        // Remove the leaf from its parent, then continue cleanup at the parent.
+        TrieNode *parent = current->parent;
+        TrieChildren::iterator parent_entry = current->parent_entry;
+        parent->children.erase(parent_entry);
+        current = parent;
     }
 }
 
@@ -77,9 +71,14 @@ PathTrie::FindOrCreateChild(TrieNode *node, std::string_view segment)
     }
 
     auto child = std::make_unique<TrieNode>();
-    TrieNode *child_ptr = child.get();
     // Store the new child under its segment and transfer ownership to the map.
-    node->children.emplace(std::string(segment), std::move(child));
+    auto child_entry =
+        node->children.emplace(std::string(segment), std::move(child)).first;
+
+    // Save the parent and map entry so cleanup can remove this child.
+    TrieNode *child_ptr = child_entry->second.get();
+    child_ptr->parent = node;
+    child_ptr->parent_entry = child_entry;
 
     return child_ptr;
 }
@@ -126,7 +125,7 @@ PathTrie::GetAllUniquePaths() const
 {
     std::vector<std::string> paths;
 
-    // Collect the iterator's paths into the result vector.
+    // Move each returned path into the result vector instead of copying it.
     PathTrieIteratorPreOrder iterator(*this);
     while (auto path = iterator.Next()) {
         paths.push_back(std::move(*path));

@@ -33,7 +33,8 @@ PathTrieIteratorPreOrder::NextPath()
         // Save the current prefix so it can be restored after visiting this subtree.
         const std::size_t prefix_length = current_path_.size();
 
-        // Return this path now, then visit its descendants on the next call.
+        // Return a copy now so the next call can reuse the buffer while visiting
+        // descendants.
         AppendPathSegment(child_entry->first);
         PushFrame(child_entry->second.get(), prefix_length);
 

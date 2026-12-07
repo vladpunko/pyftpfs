@@ -27,6 +27,7 @@ PathTrieIterator::AsIterator()
 std::optional<std::string>
 PathTrieIterator::Next()
 {
+    // Keep an exhausted iterator exhausted even if the trie changes later.
     if (exhausted_) {
         return std::nullopt;
     }

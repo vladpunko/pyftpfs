@@ -27,7 +27,8 @@ PathTrieIteratorPostOrder::NextPath()
                 continue;
             }
 
-            // Return this path only after all of its children have been visited.
+            // Copy the path after visiting its children and before restoring the
+            // parent prefix for the next call.
             std::string path = current_path_;
             current_path_.resize(frame.prefix_length);
             stack_.pop_back();
