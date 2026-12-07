@@ -6,17 +6,18 @@
 #ifndef PATHTRIE_ITERATOR_PREORDER_H_
 #define PATHTRIE_ITERATOR_PREORDER_H_
 
-#include <string>
-
 #include "pathtrie_iterator.h"
 
 namespace pyftpfs {
 
+// Traverses each trie path before its descendants.
 class PathTrieIteratorPreOrder : public PathTrieIterator {
 public:
+    // Creates a preorder iterator for the given trie.
     explicit PathTrieIteratorPreOrder(const PathTrie &trie);
 
-    std::string Next() override;
+    // Returns the next path in preorder.
+    std::optional<std::string> NextPath() override;
 };
 
 } // namespace pyftpfs

@@ -3,8 +3,6 @@
 # Created by: Vladislav Punko <iam.vlad.punko@gmail.com>
 # Created date: 2025-10-05
 
-import typing
-
 __all__: list[str] = [
     "PathTrieIterator",
     "PathTrieIteratorPreOrder",
@@ -21,31 +19,21 @@ class PathTrieIterator:
         """Returns the next unique path string."""
         ...
 
-class PathTrieIteratorPreOrder(PathTrieIterator):
-    def __iter__(self) -> "PathTrieIteratorPreOrder":
-        """Returns self as an iterator."""
-        ...
-
-class PathTrieIteratorPostOrder(PathTrieIterator):
-    def __iter__(self) -> "PathTrieIteratorPostOrder":
-        """Returns self as an iterator."""
-        ...
-
-    def __next__(self) -> str:
-        """Returns the next unique path string in post-order."""
-        ...
+class PathTrieIteratorPreOrder(PathTrieIterator): ...
+class PathTrieIteratorPostOrder(PathTrieIterator): ...
 
 class PathTrie:
-    def __iter__(self) -> typing.Iterator[str]:
+    def __init__(self) -> None: ...
+    def __iter__(self) -> PathTrieIteratorPreOrder:
         """Returns an iterator over all unique paths.
 
-        Do not mutate the trie while iterating."""
+        Mutating the trie invalidates the iterator."""
         ...
 
-    def __reversed__(self) -> typing.Iterator[str]:
+    def __reversed__(self) -> PathTrieIteratorPostOrder:
         """Returns an iterator over all unique paths in post-order.
 
-        Do not mutate the trie while iterating."""
+        Mutating the trie invalidates the iterator."""
         ...
 
     def clear(self) -> None:
@@ -53,9 +41,9 @@ class PathTrie:
         ...
 
     def insert(self, path: str) -> None:
-        """Inserts a single path into a trie."""
+        """Inserts a path that has already been normalized by the caller."""
         ...
 
-    def get_all_unique_paths(self) -> typing.List[str]:
+    def get_all_unique_paths(self) -> list[str]:
         """Returns all unique paths as a list of strings."""
         ...

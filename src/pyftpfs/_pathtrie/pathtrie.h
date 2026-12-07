@@ -6,6 +6,7 @@
 #ifndef PATHTRIE_H_
 #define PATHTRIE_H_
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -14,42 +15,73 @@
 
 namespace pyftpfs {
 
-struct TrieNode {
-    std::map<std::string, std::unique_ptr<TrieNode>> children;
+// Represents `/` as both the path separator and absolute root segment.
+inline constexpr std::string_view kPathSeparator{"/", 1};
+
+// Places the absolute root `/` first and sorts other segments lexicographically.
+// Transparent lookup avoids temporary string allocations.
+struct PathSegmentComparator {
+    // Allows allocation-free lookup in the map.
+    using is_transparent = void;
+
+    bool operator()(std::string_view left, std::string_view right) const noexcept
+    {
+        // The root sorts before every different segment, but not before itself.
+        if (left == kPathSeparator) {
+            return right != kPathSeparator;
+        }
+
+        // The left side is not the root, so it sorts after a root on the right.
+        if (right == kPathSeparator) {
+            return false;
+        }
+
+        return left < right;
+    }
 };
 
-// Use a forward declaration for these classes and declare them as a friend of the
-// class containing the trie to encapsulate and hide as many attributes as possible.
+struct TrieNode;
+
+// Maps each segment to its owned child node. The comparator keeps `/` first
+// and allows allocation-free lookup.
+using TrieChildren =
+    std::map<std::string, std::unique_ptr<TrieNode>, PathSegmentComparator>;
+
+struct TrieNode {
+    TrieChildren children;
+};
+
+// Forward-declared for the friend declaration below.
 class PathTrieIterator;
-class PathTrieIteratorPostOrder;
-class PathTrieIteratorPreOrder;
 
 class PathTrie {
 public:
     PathTrie();
+    ~PathTrie();
 
+    // Removes all stored paths.
     void Clear();
+
+    // Adds the path's segments to the trie.
     void Insert(const std::string &path);
+
+    // Returns all unique paths in preorder.
     std::vector<std::string> GetAllUniquePaths() const;
 
 private:
     std::unique_ptr<TrieNode> root_;
 
-    static constexpr const char *kUnixCurDir = ".";
-    static constexpr const char *kUnixParDir = "..";
-    static constexpr const char *kUnixSep = "/";
-    static constexpr size_t kPathLengthReserve = 1 << 12;  // estimated average path length (chars)
-    static constexpr size_t kPathsReserve = 1 << 12;  // expected number of unique paths
+    // Incremented by each `Insert()` and `Clear()` call so iterators detect changes.
+    std::uint64_t mutation_version_{0};
 
-    void CollectPaths(const TrieNode *node,
-                      std::string &buffer,
-                      std::vector<std::string> &paths) const;
-    TrieNode *InsertPath(TrieNode *node, const std::string &path);
-    static std::vector<std::string_view> SplitPath(const std::string &str, const char &sep);
+    // Destroys trie nodes iteratively to avoid stack overflow on deep paths.
+    static void DestroyTrieNodesIteratively(std::unique_ptr<TrieNode> &root);
 
+    // Returns the child for segment, creating it if needed.
+    static TrieNode *FindOrCreateChild(TrieNode *node, std::string_view segment);
+
+    // Gives the iterator access to the tree and mutation counter.
     friend class PathTrieIterator;
-    friend class PathTrieIteratorPostOrder;
-    friend class PathTrieIteratorPreOrder;
 };
 
 } // namespace pyftpfs

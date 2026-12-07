@@ -3,30 +3,74 @@
 // Created by: Vladislav Punko <iam.vlad.punko@gmail.com>
 // Created date: 2025-10-05
 
-#include <algorithm>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "pathtrie.h"
+#include "pathtrie_iterator_preorder.h"
 
 namespace pyftpfs {
 
 PathTrie::PathTrie() : root_(std::make_unique<TrieNode>()) {}
 
+PathTrie::~PathTrie()
+{
+    DestroyTrieNodesIteratively(root_);
+}
+
+void
+PathTrie::DestroyTrieNodesIteratively(std::unique_ptr<TrieNode> &root)
+{
+    // Moving children to the work stack before destroying their parent prevents
+    // recursive cleanup and stack overflow on very deep paths.
+    std::vector<std::unique_ptr<TrieNode>> pending;
+    if (root) {
+        pending.push_back(std::move(root));
+    }
+
+    while (!pending.empty()) {
+        // Move ownership of the node to `current` before processing its children.
+        auto current = std::move(pending.back());
+        pending.pop_back();  // safely remove the moved-from entry from the work stack
+
+        // Transfer each child to the work stack.
+        for (auto &entry : current->children) {
+            pending.push_back(std::move(entry.second));
+        }
+
+        current->children.clear();
+    }
+}
+
 void
 PathTrie::Clear()
 {
-    root_ = std::make_unique<TrieNode>();
+    // Prepare the replacement first so allocation failure leaves the trie intact.
+    auto new_root = std::make_unique<TrieNode>();
+
+    // Invalidate iterators before releasing the nodes they reference.
+    ++mutation_version_;
+    DestroyTrieNodesIteratively(root_);
+
+    root_ = std::move(new_root);
 }
 
 TrieNode *
-PathTrie::InsertPath(TrieNode *node, const std::string &path)
+PathTrie::FindOrCreateChild(TrieNode *node, std::string_view segment)
 {
-    auto [it, inserted] = node->children.emplace(path, nullptr);
-    if (inserted) {
-        it->second = std::make_unique<TrieNode>();
+    // Return the existing child when the segment is already present.
+    auto existing = node->children.find(segment);
+    if (existing != node->children.end()) {
+        return existing->second.get();
     }
 
-    return it->second.get();
+    auto child = std::make_unique<TrieNode>();
+    TrieNode *child_ptr = child.get();
+    // Store the new child under its segment and transfer ownership to the map.
+    node->children.emplace(std::string(segment), std::move(child));
+
+    return child_ptr;
 }
 
 void
@@ -36,79 +80,48 @@ PathTrie::Insert(const std::string &path)
         return;
     }
 
+    // A non-empty insert invalidates iterators, even when the path already exists.
+    ++mutation_version_;
+
+    // Absolute paths enter the root segment before processing other segments.
+    const bool isAbsolute = path.front() == kPathSeparator.front();
     TrieNode *node = root_.get();
-
-    static const std::string sep(kUnixSep);
-    if (path.front() == *kUnixSep) {
-        node = InsertPath(node, sep);
+    if (isAbsolute) {
+        node = FindOrCreateChild(node, kPathSeparator);
     }
 
-    for (const auto &part : SplitPath(path, *kUnixSep)) {
-        if (part.empty() || part == kUnixCurDir || part == kUnixParDir) {
-            continue;
+    // Add the path to the trie one segment at a time.
+    const std::string_view path_view(path);
+    std::size_t start = 0;
+    while (start < path_view.size()) {
+        // Find where the current segment ends.
+        std::size_t end = path_view.find(kPathSeparator.front(), start);
+        if (end == std::string_view::npos) {
+            end = path_view.size();
         }
-        node = InsertPath(node, std::string(part));
-    }
-}
 
-std::vector<std::string_view>
-PathTrie::SplitPath(const std::string &str, const char &sep)
-{
-    std::vector<std::string_view> parts;
-    if (!str.empty()) {
-        size_t parts_estimate = 1 + static_cast<size_t>(std::count(str.begin(), str.end(), sep));
-        parts.reserve(parts_estimate);
-    }
-
-    size_t start = 0;
-    size_t end = 0;
-
-    while ((end = str.find(sep, start)) != std::string_view::npos) {
-        if (end > start) {
-            parts.emplace_back(std::string_view(str.data() + start, end - start));
+        const std::string_view segment = path_view.substr(start, end - start);
+        // Skip empty segments and ignore `.` and `..` as a safeguard.
+        if (!segment.empty() && segment != "." && segment != "..") {
+            node = FindOrCreateChild(node, segment);
         }
+
         start = end + 1;
     }
-
-    if (start < str.size()) {
-        parts.emplace_back(std::string_view(str.data() + start, str.size() - start));
-    }
-
-    return parts;
 }
 
 std::vector<std::string>
 PathTrie::GetAllUniquePaths() const
 {
     std::vector<std::string> paths;
-    paths.reserve(kPathsReserve);
 
-    std::string buffer;
-    buffer.reserve(kPathLengthReserve);
-
-    CollectPaths(root_.get(), buffer, paths);
+    // Collect the iterator's paths into the result vector.
+    PathTrieIteratorPreOrder iterator(*this);
+    while (auto path = iterator.Next()) {
+        paths.push_back(std::move(*path));
+    }
 
     return paths;
-}
-
-void
-PathTrie::CollectPaths(const TrieNode *node,
-                       std::string &buffer,
-                       std::vector<std::string> &paths) const
-{
-    for (const auto &[name, child] : node->children) {
-        size_t size = buffer.size();
-
-        if (!buffer.empty() && buffer.back() != *kUnixSep) {
-            buffer.push_back(*kUnixSep);
-        }
-        buffer.append(name);
-
-        paths.push_back(buffer);
-        CollectPaths(child.get(), buffer, paths);
-
-        buffer.resize(size);
-    }
 }
 
 } // namespace pyftpfs

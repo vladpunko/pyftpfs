@@ -6,31 +6,53 @@
 #ifndef PATHTRIE_ITERATOR_H_
 #define PATHTRIE_ITERATOR_H_
 
-#include <map>
-#include <stack>
+#include <cstddef>
+#include <optional>
 
 #include "pathtrie.h"
 
 namespace pyftpfs {
 
-struct PathTrieStackFrame {
-    const TrieNode *node;
-    std::map<std::string, std::unique_ptr<TrieNode>>::const_iterator it;
-    std::map<std::string, std::unique_ptr<TrieNode>>::const_iterator end;
-    std::string prefix;
-};
-
 class PathTrieIterator {
 public:
+    explicit PathTrieIterator(const PathTrie &trie);
+    // Allows derived iterators to be deleted through a base-class pointer.
     virtual ~PathTrieIterator() = default;
-    virtual PathTrieIterator &Iter();
-    virtual std::string Next() = 0;
+
+    // Returns a base-class reference to this iterator.
+    PathTrieIterator &AsIterator();
+
+    // Returns the next path if one remains, or an empty result otherwise.
+    std::optional<std::string> Next();
 
 protected:
-    std::stack<PathTrieStackFrame> stack_;
+    const PathTrie &trie_;
 
-    std::string JoinPath(const std::string &prefix, const std::string &path_part) const;
-    void PushFrame(const TrieNode *node, const std::string &prefix);
+    // Keeps the child range and path length needed to resume traversal at a node.
+    struct Frame {
+        TrieChildren::const_iterator next_child;
+        TrieChildren::const_iterator end;
+        std::size_t prefix_length;
+    };
+    std::vector<Frame> stack_;
+
+    // Records the trie version when this iterator was created.
+    const std::uint64_t expected_mutation_version_;
+
+    // Holds the path assembled during traversal.
+    std::string current_path_;
+
+    // Each traversal order implements how the next path is selected.
+    virtual std::optional<std::string> NextPath() = 0;
+
+    // Throws if the trie changed after this iterator was created.
+    void EnsureIteratorValid() const;
+
+    // Adds a node's child range and path length to the traversal stack.
+    void PushFrame(const TrieNode *node, std::size_t prefix_length);
+
+    // Appends a segment to the current path, adding a separator when needed.
+    void AppendPathSegment(std::string_view segment);
 };
 
 } // namespace pyftpfs

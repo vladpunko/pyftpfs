@@ -3,42 +3,61 @@
 // Created by: Vladislav Punko <iam.vlad.punko@gmail.com>
 // Created date: 2025-10-05
 
+#include <stdexcept>
+
 #include "pathtrie_iterator.h"
 
 namespace pyftpfs {
 
+PathTrieIterator::PathTrieIterator(const PathTrie &trie)
+    : trie_(trie), expected_mutation_version_(trie.mutation_version_)
+{
+    if (!trie_.root_->children.empty()) {
+        // Start traversal at the trie root with an empty path prefix.
+        PushFrame(trie_.root_.get(), 0);
+    }
+}
+
 PathTrieIterator &
-PathTrieIterator::Iter()
+PathTrieIterator::AsIterator()
 {
     return *this;
 }
 
-std::string
-PathTrieIterator::JoinPath(const std::string &prefix, const std::string &path_part) const
+std::optional<std::string>
+PathTrieIterator::Next()
 {
-    if (path_part == PathTrie::kUnixCurDir) {
-        return prefix;
-    }
+    // Throw if the trie changed since this iterator was created.
+    EnsureIteratorValid();
 
-    if (path_part == PathTrie::kUnixParDir) {
-        auto pos = prefix.find_last_of(*PathTrie::kUnixSep);
-        if (pos == std::string::npos || pos == 0) {
-            return PathTrie::kUnixSep;
-        }
-        return prefix.substr(0, pos);
-    }
-
-    if (!prefix.empty() && prefix.back() != *PathTrie::kUnixSep) {
-        return prefix + *PathTrie::kUnixSep + path_part;
-    }
-
-    return prefix + path_part;
+    return NextPath();
 }
 
 void
-PathTrieIterator::PushFrame(const TrieNode *node, const std::string &prefix)
+PathTrieIterator::EnsureIteratorValid() const
 {
-    stack_.push({node, node->children.begin(), node->children.end(), prefix});
+    if (trie_.mutation_version_ != expected_mutation_version_) {
+        throw std::runtime_error("The trie was modified during iteration.");
+    }
+}
+
+void
+PathTrieIterator::PushFrame(const TrieNode *node, std::size_t prefix_length)
+{
+    stack_.push_back(
+        {node->children.begin(), node->children.end(), prefix_length}
+    );
+}
+
+void
+PathTrieIterator::AppendPathSegment(std::string_view segment)
+{
+    // Add a separator only when the current path does not already end with one.
+    if (!current_path_.empty() && current_path_.back() != kPathSeparator.front()) {
+        current_path_.push_back(kPathSeparator.front());
+    }
+
+    current_path_.append(segment);
 }
 
 } // namespace pyftpfs
