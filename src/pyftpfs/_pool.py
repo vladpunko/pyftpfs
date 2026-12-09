@@ -229,15 +229,8 @@ class FTPPoolExecutor:
         """Creates and populates an FTP connection pool with active connections."""
         loop = asyncio.get_running_loop()
 
-        pending_connections = [
-            self._executor.submit(self._connect)
-            for _ in range(max(1, self._connection_parameters.max_connections))
-        ]
-        # Wrap concurrent futures so `asyncio.gather()` can await each attempt.
-        connection_tasks = [
-            asyncio.wrap_future(pending_connection, loop=loop)
-            for pending_connection in pending_connections
-        ]
+        # Track attempts so queued work can be cancelled and late connections closed.
+        pending_connections: list[Future[FTP]] = []
 
         def _close_abandoned_connection(pending_connection: Future[FTP]) -> None:
             """Closes a connection returned after pool initialization was abandoned."""
@@ -257,10 +250,29 @@ class FTPPoolExecutor:
                     "initialization timed out or was cancelled."
                 )
 
-        def _close_connections_when_ready() -> None:
-            """Registers cleanup for connections returned after initialization exits."""
+        def _abandon_connection_attempts() -> None:
+            """Cancels queued attempts and registers cleanup for late connections."""
             for pending_connection in pending_connections:
                 pending_connection.add_done_callback(_close_abandoned_connection)
+                pending_connection.cancel()
+
+        try:
+            for _ in range(max(1, self._connection_parameters.max_connections)):
+                pending_connections.append(self._executor.submit(self._connect))
+
+            # Wrap concurrent futures so `asyncio.gather()` can await each attempt.
+            connection_tasks = [
+                asyncio.wrap_future(pending_connection, loop=loop)
+                for pending_connection in pending_connections
+            ]
+        except Exception as err:
+            # Clean up earlier attempts because submission stopped partway through.
+            _abandon_connection_attempts()
+
+            logger.exception("Unable to create the FTP connection pool.")
+            raise FTPError(
+                "Error occurred while initializing the FTP connection pool."
+            ) from err
 
         connections: list[FTP] = []
         try:
@@ -272,7 +284,13 @@ class FTPPoolExecutor:
                 timeout=self._connection_parameters.timeout,
             )
 
-            errors = [res for res in results if isinstance(res, Exception)]
+            # Treat cancelled attempts as errors because `CancelledError` bypasses
+            # the `Exception` check.
+            errors = [
+                result
+                for result in results
+                if isinstance(result, (asyncio.CancelledError, Exception))
+            ]
 
             if errors:
                 # If an error occurs, any connections that were successfully opened must
@@ -300,13 +318,13 @@ class FTPPoolExecutor:
         except asyncio.CancelledError:
             # This registration cleans up connections returned by worker threads after
             # cancellation.
-            _close_connections_when_ready()
+            _abandon_connection_attempts()
 
             raise
 
         except asyncio.TimeoutError as err:
             # This helper closes late connections to prevent timeout-related leaks.
-            _close_connections_when_ready()
+            _abandon_connection_attempts()
 
             logger.exception(
                 "FTP connection pool failed to initialize within the timeout period."
