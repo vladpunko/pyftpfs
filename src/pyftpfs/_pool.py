@@ -225,7 +225,6 @@ class FTPPoolExecutor:
                 raise
 
             logger.exception("Unable to create a new connection.")
-
             raise FTPError(
                 "Could not open an FTP connection to: {0!s}:{1!s}".format(
                     self._connection_parameters.host,
@@ -337,13 +336,11 @@ class FTPPoolExecutor:
             logger.exception(
                 "FTP connection pool failed to initialize within the timeout period."
             )
-
             raise FTPError("FTP connection pool initialization timed out.") from err
 
         except Exception as err:
             if not isinstance(err, FTPError):
                 logger.exception("Unable to create the FTP connection pool.")
-
                 raise FTPError(
                     "Error occurred while initializing the FTP connection pool."
                 ) from err
@@ -357,7 +354,7 @@ class FTPPoolExecutor:
             self._pool.put_nowait(connection)
             self._queued_connections.add(connection)
 
-        logger.debug(
+        logger.info(
             "FTP connection pool has been initialized with %d connections.",
             len(self._connections),
         )
@@ -422,17 +419,19 @@ class FTPPoolExecutor:
             logger.error(
                 "There is no active connection pool to acquire an FTP connection from."
             )
-
             raise RuntimeError("Connection pool is not initialized or is closed.")
-
-        # Shutdown needs a task reference to interrupt a blocked queue wait.
-        current_task = asyncio.current_task()
-        if current_task is None:
-            raise RuntimeError("An active task is required to acquire a connection.")
 
         try:
             ftp = self._pool.get_nowait()
         except asyncio.QueueEmpty:
+            # A task reference is needed only when the queue may block.
+            current_task = asyncio.current_task()
+            if current_task is None:
+                raise RuntimeError(
+                    "An active task is required to acquire a connection."
+                ) from None
+
+            logger.debug("Waiting for an FTP connection from the pool.")
             # Track this task only while it blocks so `close()` can cancel its wait.
             self._tasks_waiting_for_connection.add(current_task)
             try:
@@ -452,19 +451,6 @@ class FTPPoolExecutor:
         # Clear the queued marker so the next release can return this connection.
         self._queued_connections.discard(ftp)
 
-        return await self._ensure_connection(ftp)
-
-    async def _ensure_connection(self, ftp: FTP) -> FTP:
-        """Ensures the FTP connection is still alive before returning it.
-
-        This check is required to avoid poisoning the connection pool with dead or
-        stale connections, which could cause subsequent FTP operations to fail.
-
-        Returns
-        -------
-        FTP
-            A valid FTP connection ready for use.
-        """
         if await self._check_connection(ftp):
             return ftp
 
@@ -601,6 +587,8 @@ class FTPPoolExecutor:
             # The new connection is live, so defer its first `NOOP` until the
             # period expires.
             self._connection_check_times[replacement] = time.monotonic()
+
+        logger.debug("A stale FTP connection was replaced successfully.")
 
         return replacement
 
@@ -773,7 +761,6 @@ class FTPPoolExecutor:
                 ftp.close()
         except _FTP_CLOSE_ERRORS as err:
             logger.exception("Unable to close the FTP connection safely.")
-
             raise FTPError(
                 "Failed to safely close the FTP connection to: {0!s}:{1!s}".format(
                     self._connection_parameters.host,
@@ -823,7 +810,6 @@ class FTPPoolExecutor:
 
         if getattr(self, "_pool", None) is None:
             logger.error("There is no active connection pool available to close.")
-
             raise RuntimeError(
                 "The connection pool is either inactive or previously closed."
             )
