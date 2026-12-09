@@ -48,44 +48,29 @@ def _has_prohibited_segments(path: str) -> bool:
 class _OutstandingDirectoryTracker:
     """Tracks directories discovered but not yet fully processed."""
 
-    _complete: asyncio.Event
     _count: int
-    _lock: asyncio.Lock  # guard counter updates across concurrent workers
 
     def __init__(self, initial: int = 0) -> None:
         if initial < 0:
             raise ValueError("Initial must be non-negative.")
 
-        self._complete = asyncio.Event()
         self._count = initial
-        self._lock = asyncio.Lock()
-
-        # Ensure callers do not await when there is no work to process.
-        if self._count == 0:
-            self._complete.set()
 
     @property
-    def complete(self) -> asyncio.Event:
-        """Event set when all directories have been processed."""
-        return self._complete
+    def complete(self) -> bool:
+        """Whether all outstanding directories have been processed."""
+        return self._count == 0
 
-    async def increment(self) -> None:
+    def increment(self) -> None:
         """Registers a newly discovered directory."""
-        async with self._lock:
-            self._count += 1
-            # New work arrived: ensure completion waits until it is processed.
-            self._complete.clear()
+        self._count += 1
 
-    async def decrement(self) -> None:
+    def decrement(self) -> None:
         """Marks a directory as fully processed."""
-        async with self._lock:
-            if self._count == 0:
-                raise RuntimeError("Outstanding directory counter underflow.")
+        if self._count == 0:
+            raise RuntimeError("Outstanding directory counter underflow.")
 
-            self._count -= 1
-            if self._count == 0:
-                # All directories processed: notify waiters.
-                self._complete.set()
+        self._count -= 1
 
 
 class FTPEntryType(int, enum.Enum):
@@ -544,13 +529,13 @@ class FTPFileSystem:
                         ):
                             await output_queue.put((dirpath, entry))
                             if entry.is_dir():
-                                await tracker.increment()
+                                tracker.increment()
                                 try:
                                     discovery_queue.put_nowait(entry.entry_path)
                                 except asyncio.QueueFull:
                                     # Discovery notifications are best-effort to avoid
                                     # blocking workers during shutdown.
-                                    await tracker.decrement()
+                                    tracker.decrement()
                     except asyncio.CancelledError:
                         raise
                     except Exception as err:
@@ -573,7 +558,7 @@ class FTPFileSystem:
                         # Release the outstanding slot so the scheduler can enqueue
                         # the next pending directory.
                         outstanding_semaphore.release()
-                        await tracker.decrement()
+                        tracker.decrement()
 
                     if stop_event.is_set():
                         break
@@ -651,7 +636,7 @@ class FTPFileSystem:
                     join_task = asyncio.create_task(queue.join())
 
                 # Exit when all directories have been fully processed.
-                if output_timed_out and tracker.complete.is_set():
+                if output_timed_out and tracker.complete:
                     break
 
             if stop_event.is_set():
