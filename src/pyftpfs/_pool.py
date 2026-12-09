@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import ftplib
 import logging
+import time
 import typing
 from concurrent.futures import Future, ThreadPoolExecutor
 
@@ -46,6 +47,10 @@ class FTPPoolExecutor:
         # We need to track all connections for proper cleanup.
         self._connections: set[FTP] = set()
 
+        # Stores when each connection was last confirmed live so the pool can
+        # skip checks until the configured period expires.
+        self._connection_check_times: dict[FTP, float] = {}
+
         # Track queued connections so duplicate `release()` calls cannot hand one
         # connection to two `get()` calls.
         self._queued_connections: set[FTP] = set()
@@ -61,9 +66,12 @@ class FTPPoolExecutor:
         self._closed: bool = True
 
         # Use the supplied executor or create one for blocking FTP operations.
-        self._executor = executor or ThreadPoolExecutor(
-            max_workers=max(1, self._connection_parameters.max_workers)
-        )
+        if executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=max(1, self._connection_parameters.max_workers)
+            )
+        else:
+            self._executor = executor
         self._executor_shutdown = False
 
         # Only shut down the executor when this pool created it.
@@ -295,10 +303,10 @@ class FTPPoolExecutor:
             if errors:
                 # If an error occurs, any connections that were successfully opened must
                 # be closed to prevent resource leaks before propagating the exception.
-                for res in results:
-                    if isinstance(res, FTP):
+                for result in results:
+                    if isinstance(result, FTP):
                         try:
-                            self._close_connection(res, send_quit=False)
+                            self._close_connection(result, send_quit=False)
                         except Exception:
                             logger.exception(
                                 "Failed to close an FTP connection after pool "
@@ -422,23 +430,27 @@ class FTPPoolExecutor:
         if current_task is None:
             raise RuntimeError("An active task is required to acquire a connection.")
 
-        # Register the task so `close()` can cancel its wait for a connection.
-        self._tasks_waiting_for_connection.add(current_task)
         try:
-            ftp = await self._pool.get()
+            ftp = self._pool.get_nowait()
+        except asyncio.QueueEmpty:
+            # Track this task only while it blocks so `close()` can cancel its wait.
+            self._tasks_waiting_for_connection.add(current_task)
+            try:
+                ftp = await self._pool.get()
+            except asyncio.CancelledError:
+                if self._closed:
+                    # Treat cancellation from `close()` as a closed-pool error.
+                    raise RuntimeError(
+                        "Connection pool is not initialized or is closed."
+                    ) from None
 
-            self._queued_connections.discard(ftp)
-        except asyncio.CancelledError:
-            if self._closed:
-                # Treat cancellation from `close()` as a closed-pool error.
-                raise RuntimeError(
-                    "Connection pool is not initialized or is closed."
-                ) from None
+                raise
+            finally:
+                # Stop tracking the task once its queue wait ends.
+                self._tasks_waiting_for_connection.discard(current_task)
 
-            raise
-        finally:
-            # Stop tracking this task once its queue wait ends.
-            self._tasks_waiting_for_connection.discard(current_task)
+        # Clear the queued marker so the next release can return this connection.
+        self._queued_connections.discard(ftp)
 
         return await self._ensure_connection(ftp)
 
@@ -462,10 +474,44 @@ class FTPPoolExecutor:
 
         return await self._reconnect_connection(ftp)
 
+    def _ensure_connection_can_be_reused(self, ftp: FTP) -> None:
+        """Raises if the pool is closed or no longer tracks the connection."""
+        if self._closed or ftp not in self._connections:
+            raise RuntimeError("Connection pool is not initialized or is closed.")
+
     async def _check_connection(self, ftp: FTP) -> bool:
         """Checks whether the FTP connection responds to the `NOOP` command."""
         if ftp.sock is None or ftp.file is None:
+            # A missing socket or stream makes any cached liveness result stale.
+            self._connection_check_times.pop(ftp, None)
+
             return False
+
+        ping_period = self._connection_parameters.connection_ping_period
+        if ping_period is None:
+            # Re-enabling checks must not reuse a success from before they were
+            # disabled.
+            self._connection_check_times.pop(ftp, None)
+            # Disabled checks still require an open pool and a tracked connection.
+            self._ensure_connection_can_be_reused(ftp)
+
+            # Reuse the connection because liveness checks are disabled.
+            return True
+
+        if ping_period > 0:
+            last_check_time = self._connection_check_times.get(ftp)
+            if (
+                last_check_time is not None
+                and time.monotonic() - last_check_time < ping_period
+            ):
+                # The cached check does not confirm the pool still tracks this
+                # connection.
+                self._ensure_connection_can_be_reused(ftp)
+
+                return True
+
+        # A failed `NOOP` must not leave the previous success cached.
+        self._connection_check_times.pop(ftp, None)
 
         connection_check = asyncio.get_running_loop().run_in_executor(
             self._executor, lambda: ftp.voidcmd("NOOP")
@@ -501,8 +547,13 @@ class FTPPoolExecutor:
         else:
             connection_is_alive = True
 
-        if self._closed or ftp not in self._connections:
-            raise RuntimeError("Connection pool is not initialized or is closed.")
+        # The pool may close or drop this connection while the `NOOP` is running.
+        self._ensure_connection_can_be_reused(ftp)
+
+        if connection_is_alive and ping_period > 0:
+            # Let the next checkout reuse this successful check until the period
+            # expires.
+            self._connection_check_times[ftp] = time.monotonic()
 
         return connection_is_alive
 
@@ -546,6 +597,10 @@ class FTPPoolExecutor:
 
         self._connections.add(replacement)
         self._connections.discard(ftp)
+        if self._connection_parameters.connection_ping_period:
+            # The new connection is live, so defer its first `NOOP` until the
+            # period expires.
+            self._connection_check_times[replacement] = time.monotonic()
 
         return replacement
 
@@ -746,9 +801,10 @@ class FTPPoolExecutor:
                     except Exception:
                         break
 
-            # Add tracked connections to the cleanup set and clear both tracking sets.
             connections.update(self._connections)
+            # Clear pool tracking after collecting its connections for cleanup.
             self._connections.clear()
+            self._connection_check_times.clear()
             self._queued_connections.clear()
 
             for connection in connections:
@@ -780,12 +836,12 @@ class FTPPoolExecutor:
 
             # Mark closed immediately to stop new gets.
             self._closed = True
-            for task in self._tasks_waiting_for_connection.copy():
+            for task in self._tasks_waiting_for_connection:
                 task.cancel()
 
             # Empty the pool to retrieve all currently idle connections.
             connections = set()
-            while not self._pool.empty():
+            while True:
                 try:
                     connections.add(self._pool.get_nowait())
                 except asyncio.QueueEmpty:
@@ -794,8 +850,9 @@ class FTPPoolExecutor:
             # Include checked-out connections so shutdown closes them too.
             connections.update(self._connections)
 
-            # Clear both tracking sets after copying their connections for cleanup.
+            # Clear pool tracking after collecting its connections for cleanup.
             self._connections.clear()
+            self._connection_check_times.clear()
             self._queued_connections.clear()
 
             # Provide a resilient close wrapper that absorbs errors so cleanup

@@ -24,6 +24,14 @@ class ConnectionParameters(pydantic.BaseModel):
     timeout: pydantic.NonNegativeInt = pydantic.Field(
         30, description="connection timeout in seconds"
     )
+    connection_ping_period: pydantic.FiniteFloat | None = pydantic.Field(
+        30.0,
+        ge=0.0,
+        description=(
+            "Checks connection liveness at the configured period in seconds to "
+            "avoid reusing stale FTP sessions"
+        ),
+    )
     max_connections: pydantic.NonNegativeInt = pydantic.Field(
         10, gt=0, description="maximum number of simultaneous connections"
     )
