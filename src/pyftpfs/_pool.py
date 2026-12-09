@@ -8,7 +8,7 @@ import contextlib
 import ftplib
 import logging
 import typing
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from pyftpfs._ftp import FTP
 from pyftpfs.connection_parameters import ConnectionParameters
@@ -20,6 +20,9 @@ logger = logging.getLogger("pyftpfs")
 
 # Errors that can be raised when an FTP connection is already closing or closed.
 _FTP_CLOSE_ERRORS = ftplib.all_errors + (OSError, ValueError)
+
+# Errors that mark a connection as unusable after a failed `NOOP` health check.
+_FTP_CONNECTION_ERRORS = ftplib.all_errors + (UnicodeError,)
 
 
 class FTPPoolExecutor:
@@ -43,6 +46,13 @@ class FTPPoolExecutor:
         # We need to track all connections for proper cleanup.
         self._connections: set[FTP] = set()
 
+        # Track queued connections so duplicate `release()` calls cannot hand one
+        # connection to two `get()` calls.
+        self._queued_connections: set[FTP] = set()
+
+        # Track tasks waiting on the pool so shutdown can cancel their queue waits.
+        self._tasks_waiting_for_connection: set[asyncio.Task[typing.Any]] = set()
+
         # We need to ensure that all asynchronous objects are created during
         # pool initialization so they are bound to the correct event loop.
         self._lock: asyncio.Lock
@@ -50,10 +60,13 @@ class FTPPoolExecutor:
 
         self._closed: bool = True
 
-        # External executor or an internal one for blocking calls.
+        # Use the supplied executor or create one for blocking FTP operations.
         self._executor = executor or ThreadPoolExecutor(
             max_workers=max(1, self._connection_parameters.max_workers)
         )
+        self._executor_shutdown = False
+
+        # Only shut down the executor when this pool created it.
         self._owns_executor = executor is None
 
     @property
@@ -61,7 +74,19 @@ class FTPPoolExecutor:
         return self._executor
 
     async def __aenter__(self) -> "FTPPoolExecutor":
-        await self.open()
+        try:
+            await self.open()
+        except (asyncio.CancelledError, Exception):
+            try:
+                async with self._lock:
+                    if self._closed:
+                        self._shutdown_executor_without_waiting()
+            except Exception:
+                logger.exception(
+                    "Failed to shut down the executor after pool initialization failed."
+                )
+
+            raise
 
         return self
 
@@ -88,6 +113,61 @@ class FTPPoolExecutor:
                 "A new pool lock has been created and bound to the current event loop."
             )
 
+    def _ensure_executor(self) -> None:
+        """Recreates the owned executor after shutdown so the pool can reopen."""
+        if self._owns_executor and self._executor_shutdown:
+            self._executor = ThreadPoolExecutor(
+                max_workers=max(1, self._connection_parameters.max_workers)
+            )
+            self._executor_shutdown = False
+
+    def _shutdown_executor_without_waiting(self) -> None:
+        """Cancels queued work and stops the owned executor without waiting."""
+        if not self._owns_executor or self._executor_shutdown:
+            return None
+
+        self._executor.shutdown(wait=False, cancel_futures=True)
+        self._executor_shutdown = True
+
+    async def _shutdown_executor(self) -> None:
+        """Shuts down the owned executor without blocking the event loop.
+
+        It waits for shutdown to finish before propagating cancellation.
+        """
+        if not self._owns_executor or self._executor_shutdown:
+            return None
+
+        executor = self._executor
+
+        def _shutdown_executor_and_mark_complete() -> None:
+            """Records shutdown in the worker even if the wait is cancelled."""
+            executor.shutdown()
+
+            self._executor_shutdown = True
+
+        # Run shutdown in a worker because it waits for executor threads to finish
+        # and would otherwise block the event loop.
+        executor_shutdown_completion = asyncio.get_running_loop().run_in_executor(
+            None, _shutdown_executor_and_mark_complete
+        )
+        # Finish shutdown before re-raising cancellation received during the wait.
+        wait_cancelled = False
+        while not executor_shutdown_completion.done():
+            try:
+                await asyncio.shield(executor_shutdown_completion)
+            except asyncio.CancelledError:
+                wait_cancelled = True
+
+        # Propagate any error raised by the shutdown worker.
+        executor_shutdown_completion.result()
+
+        # Let `open()` replace the shut-down executor if the pool is reopened.
+        self._executor_shutdown = True
+
+        # Re-raise cancellation only after shutdown has completed.
+        if wait_cancelled:
+            raise asyncio.CancelledError()
+
     def _connect(self) -> FTP:
         """Opens a new FTP session using the provided connection parameters.
 
@@ -103,6 +183,7 @@ class FTPPoolExecutor:
         FTPError
             If the connection or login fails due to network or authentication issues.
         """
+        ftp: FTP | None = None
         try:
             ftp = FTP()
             ftp.connect(
@@ -121,9 +202,22 @@ class FTPPoolExecutor:
                 self._connection_parameters.port,
             )
 
-            return ftp
-        except ftplib.all_errors as err:
+            return typing.cast(FTP, ftp)
+        except Exception as err:
+            if ftp is not None:
+                # Use guarded cleanup because setup may leave a partial session.
+                try:
+                    self._close_connection(ftp, send_quit=False)
+                except Exception:
+                    logger.exception(
+                        "Unable to close an FTP connection after setup failed."
+                    )
+
+            if not isinstance(err, ftplib.all_errors):
+                raise
+
             logger.exception("Unable to create a new connection.")
+
             raise FTPError(
                 "Could not open an FTP connection to: {0!s}:{1!s}".format(
                     self._connection_parameters.host,
@@ -135,20 +229,49 @@ class FTPPoolExecutor:
         """Creates and populates an FTP connection pool with active connections."""
         loop = asyncio.get_running_loop()
 
-        tasks = [
-            loop.run_in_executor(self._executor, self._connect)
+        pending_connections = [
+            self._executor.submit(self._connect)
             for _ in range(max(1, self._connection_parameters.max_connections))
         ]
+        # Wrap concurrent futures so `asyncio.gather()` can await each attempt.
+        connection_tasks = [
+            asyncio.wrap_future(pending_connection, loop=loop)
+            for pending_connection in pending_connections
+        ]
 
-        # Initialize a list to hold successfully created connections.
+        def _close_abandoned_connection(pending_connection: Future[FTP]) -> None:
+            """Closes a connection returned after pool initialization was abandoned."""
+            try:
+                connection = pending_connection.result()
+            except Exception:
+                return None
+
+            if not isinstance(connection, FTP):
+                return None
+
+            try:
+                self._close_connection(connection, send_quit=False)
+            except Exception:
+                logger.exception(
+                    "Failed to close an FTP connection returned after pool "
+                    "initialization timed out or was cancelled."
+                )
+
+        def _close_connections_when_ready() -> None:
+            """Registers cleanup for connections returned after initialization exits."""
+            for pending_connection in pending_connections:
+                pending_connection.add_done_callback(_close_abandoned_connection)
+
         connections: list[FTP] = []
         try:
+            # Shielding the gather preserves late results after timeout or cancellation.
             results = await asyncio.wait_for(
-                asyncio.gather(*tasks, return_exceptions=True),
+                asyncio.shield(
+                    asyncio.gather(*connection_tasks, return_exceptions=True)
+                ),
                 timeout=self._connection_parameters.timeout,
             )
 
-            # Check for any exceptions in the results.
             errors = [res for res in results if isinstance(res, Exception)]
 
             if errors:
@@ -156,7 +279,13 @@ class FTPPoolExecutor:
                 # be closed to prevent resource leaks before propagating the exception.
                 for res in results:
                     if isinstance(res, FTP):
-                        self._close_connection(res)
+                        try:
+                            self._close_connection(res, send_quit=False)
+                        except Exception:
+                            logger.exception(
+                                "Failed to close an FTP connection after pool "
+                                "initialization failed."
+                            )
 
                 logger.error("Unable to initialize the connection pool.")
                 error = errors[0]
@@ -168,24 +297,39 @@ class FTPPoolExecutor:
                 ) from error
 
             connections = typing.cast(list[FTP], results)
+        except asyncio.CancelledError:
+            # This registration cleans up connections returned by worker threads after
+            # cancellation.
+            _close_connections_when_ready()
+
+            raise
+
         except asyncio.TimeoutError as err:
+            # This helper closes late connections to prevent timeout-related leaks.
+            _close_connections_when_ready()
+
             logger.exception(
                 "FTP connection pool failed to initialize within the timeout period."
             )
+
             raise FTPError("FTP connection pool initialization timed out.") from err
 
         except Exception as err:
             if not isinstance(err, FTPError):
                 logger.exception("Unable to create the FTP connection pool.")
+
                 raise FTPError(
                     "Error occurred while initializing the FTP connection pool."
                 ) from err
 
             raise
 
+        # The pool tracks each connection for `close()` and records queue membership
+        # to prevent duplicate `release()` calls.
         for connection in connections:
             self._connections.add(connection)
-            await self._pool.put(connection)
+            self._pool.put_nowait(connection)
+            self._queued_connections.add(connection)
 
         logger.debug(
             "FTP connection pool has been initialized with %d connections.",
@@ -214,11 +358,26 @@ class FTPPoolExecutor:
             if not self._closed:
                 return None
 
+            # This call recreates an owned executor after `close()` so `open()` can
+            # submit new connection attempts.
+            self._ensure_executor()
+
             self._pool = asyncio.Queue(
                 maxsize=max(1, self._connection_parameters.max_connections)
             )
 
-            await self._open_connections()
+            try:
+                await self._open_connections()
+            except (asyncio.CancelledError, Exception):
+                try:
+                    self._shutdown_executor_without_waiting()
+                except Exception:
+                    logger.exception(
+                        "Failed to shut down the executor after pool "
+                        "initialization failed."
+                    )
+
+                raise
 
     async def get(self) -> FTP:
         """Acquires an FTP connection from the pool.
@@ -237,9 +396,31 @@ class FTPPoolExecutor:
             logger.error(
                 "There is no active connection pool to acquire an FTP connection from."
             )
+
             raise RuntimeError("Connection pool is not initialized or is closed.")
 
-        ftp = await self._pool.get()
+        # Shutdown needs a task reference to interrupt a blocked queue wait.
+        current_task = asyncio.current_task()
+        if current_task is None:
+            raise RuntimeError("An active task is required to acquire a connection.")
+
+        # Register the task so `close()` can cancel its wait for a connection.
+        self._tasks_waiting_for_connection.add(current_task)
+        try:
+            ftp = await self._pool.get()
+
+            self._queued_connections.discard(ftp)
+        except asyncio.CancelledError:
+            if self._closed:
+                # Treat cancellation from `close()` as a closed-pool error.
+                raise RuntimeError(
+                    "Connection pool is not initialized or is closed."
+                ) from None
+
+            raise
+        finally:
+            # Stop tracking this task once its queue wait ends.
+            self._tasks_waiting_for_connection.discard(current_task)
 
         return await self._ensure_connection(ftp)
 
@@ -254,24 +435,157 @@ class FTPPoolExecutor:
         FTP
             A valid FTP connection ready for use.
         """
-        loop = asyncio.get_running_loop()
+        if await self._check_connection(ftp):
+            return ftp
+
+        logger.warning(
+            "The pooled FTP connection was inactive. Attempting to reconnect."
+        )
+
+        return await self._reconnect_connection(ftp)
+
+    async def _check_connection(self, ftp: FTP) -> bool:
+        """Checks whether the FTP connection responds to the `NOOP` command."""
+        if ftp.sock is None or ftp.file is None:
+            return False
+
+        connection_check = asyncio.get_running_loop().run_in_executor(
+            self._executor, lambda: ftp.voidcmd("NOOP")
+        )
         try:
-            # Verify the connection is still alive without blocking the event loop.
-            await loop.run_in_executor(self._executor, lambda: ftp.voidcmd("NOOP"))
+            # Verify the connection without blocking the event loop.
+            await asyncio.shield(connection_check)
+        except asyncio.CancelledError:
+            # Keep the connection unavailable while its check is still running.
+            def _return_connection_after_check(
+                check_result: asyncio.Future[typing.Any],
+            ) -> None:
+                """Queues the connection after its health check finishes."""
+                if not check_result.cancelled():
+                    # Retrieve the check error so asyncio does not report it as
+                    # unhandled.
+                    check_result.exception()
 
-            return ftp
-        except ftplib.all_errors:
-            logger.warning(
-                "The pooled FTP connection was inactive. Attempting to reconnect."
+                if not self._closed:
+                    self._return_connection_to_pool(ftp)
+
+            connection_check.add_done_callback(_return_connection_after_check)
+
+            raise
+        except _FTP_CONNECTION_ERRORS:
+            connection_is_alive = False
+
+        except Exception:
+            if not self._closed:
+                self._return_connection_to_pool(ftp)
+
+            raise
+        else:
+            connection_is_alive = True
+
+        if self._closed or ftp not in self._connections:
+            raise RuntimeError("Connection pool is not initialized or is closed.")
+
+        return connection_is_alive
+
+    async def _reconnect_connection(self, ftp: FTP) -> FTP:
+        """Replaces an inactive FTP connection and preserves its pool slot."""
+        loop = asyncio.get_running_loop()
+
+        try:
+            self._close_connection(ftp, send_quit=False)
+        except Exception:
+            if not self._closed:
+                self._return_connection_to_pool(ftp)
+
+            raise
+
+        # Keep the stale connection tracked until its replacement is ready.
+        replacement_attempt = loop.run_in_executor(self._executor, self._connect)
+        try:
+            replacement = await asyncio.shield(replacement_attempt)
+        except asyncio.CancelledError:
+            replacement_attempt.add_done_callback(
+                self._close_replacement_after_connect
             )
-            self._connections.discard(ftp)
-            self._close_connection(ftp)
 
-            # Initiate a new connection.
-            ftp = await loop.run_in_executor(self._executor, self._connect)
-            self._connections.add(ftp)
+            if not self._closed:
+                # Return the closed connection so the failed attempt keeps its slot.
+                self._return_connection_to_pool(ftp)
 
-            return ftp
+            raise
+        except Exception:
+            if not self._closed:
+                self._return_connection_to_pool(ftp)
+
+            raise
+
+        # Close the replacement if pool shutdown won the race with reconnection.
+        if self._closed or ftp not in self._connections:
+            self._close_connection(replacement, send_quit=False)
+
+            raise RuntimeError("Connection pool is not initialized or is closed.")
+
+        self._connections.add(replacement)
+        self._connections.discard(ftp)
+
+        return replacement
+
+    def _close_replacement_after_connect(
+        self,
+        replacement_result: asyncio.Future[FTP],
+    ) -> None:
+        """Closes a replacement created after its acquisition is cancelled."""
+        # The worker may finish connecting after the acquisition task is cancelled.
+        if replacement_result.cancelled():
+            return None
+
+        try:
+            replacement = replacement_result.result()
+        except asyncio.CancelledError:
+            return None
+
+        except Exception:
+            return None
+
+        try:
+            # Run blocking cleanup in a worker so it does not block the event loop.
+            cleanup = self._executor.submit(
+                self._close_connection, replacement, send_quit=False
+            )
+        except RuntimeError:
+            # The executor may be shut down, so close the late result directly.
+            try:
+                self._close_connection(replacement, send_quit=False)
+            except Exception:
+                logger.exception(
+                    "Failed to close an FTP connection created after cancellation."
+                )
+
+            return None
+
+        def _report_replacement_cleanup_error(cleanup_result: Future[None]) -> None:
+            """Logs errors from closing an unclaimed replacement."""
+            # Report failures because the cancelled task cannot await cleanup.
+            try:
+                cleanup_result.result()
+            except Exception:
+                logger.exception(
+                    "Failed to close an FTP connection created after cancellation."
+                )
+
+        cleanup.add_done_callback(_report_replacement_cleanup_error)
+
+    def _return_connection_to_pool(self, ftp: FTP) -> None:
+        """Returns a tracked connection to the pool if it is not already queued."""
+        if self._closed:
+            return None
+
+        if ftp not in self._connections or ftp in self._queued_connections:
+            return None
+
+        self._pool.put_nowait(ftp)
+        self._queued_connections.add(ftp)
 
     async def release(self, ftp: FTP) -> None:
         """Returns an FTP connection back to the pool for reuse.
@@ -287,7 +601,7 @@ class FTPPoolExecutor:
             logger.warning(
                 "The FTP connection will be closed due to a missing event loop."
             )
-            self._close_connection(ftp)
+            self._close_connection(ftp, send_quit=False)
 
             return None
 
@@ -295,7 +609,7 @@ class FTPPoolExecutor:
             logger.warning(
                 "The FTP connection will close because the event loop is not running."
             )
-            self._close_connection(ftp)
+            self._close_connection(ftp, send_quit=False)
 
             return None
 
@@ -303,16 +617,20 @@ class FTPPoolExecutor:
             logger.warning(
                 "No active connection pool available to release the FTP connection."
             )
-            self._close_connection(ftp)
+            self._close_connection(ftp, send_quit=False)
 
             return None
 
-        # Ensure the connection is still in the set before putting it back.
         if ftp not in self._connections:
             logger.warning(
                 "Released FTP connection was not tracked. It will be closed."
             )
-            self._close_connection(ftp)
+            self._close_connection(ftp, send_quit=False)
+
+            return None
+
+        if ftp in self._queued_connections:
+            logger.warning("FTP connection was already returned to the pool.")
 
             return None
 
@@ -323,14 +641,16 @@ class FTPPoolExecutor:
                 logger.warning(
                     "FTP connection closed due to event loop closing during release."
                 )
-                self._close_connection(ftp)
+                self._close_connection(ftp, send_quit=False)
 
                 return None
 
             raise
+        else:
+            self._queued_connections.add(ftp)
 
     @contextlib.asynccontextmanager
-    async def acquire(self) -> typing.AsyncIterator[FTP]:
+    async def acquire(self) -> typing.AsyncGenerator[FTP, None]:
         """Acquires an FTP connection from the pool and releases it automatically.
 
         Yields
@@ -344,43 +664,49 @@ class FTPPoolExecutor:
         finally:
             await self.release(ftp)
 
-    def _close_connection(self, ftp: FTP) -> None:
-        """Safely closes a single FTP connection."""
+    def _close_connection(self, ftp: FTP, *, send_quit: bool = True) -> None:
+        """Closes an FTP connection and releases its socket resources.
+
+        Attempts `QUIT` when enabled and possible, then closes the connection.
+        Falls back to direct closure if `QUIT` fails and tolerates partial or
+        already closed connections.
+        """
+        # This lookup tolerates `ftp.file` being absent during partial setup.
         socket_stream = getattr(ftp, "file", None)
 
-        if getattr(ftp, "sock", None) is None or socket_stream is None:
+        # This lookup tolerates `ftp.sock` being absent if `connect()` fails early.
+        socket = getattr(ftp, "sock", None)
+
+        if socket is None and socket_stream is None:
             return None
 
-        if getattr(socket_stream, "closed", False):
-            try:
-                ftp.close()
-            except _FTP_CLOSE_ERRORS as err:
-                logger.exception("Unable to close the FTP connection safely.")
-                raise FTPError(
-                    "Failed to safely close the FTP connection to: {0!s}:{1!s}".format(
-                        self._connection_parameters.host,
-                        self._connection_parameters.port,
-                    )
-                ) from err
-
-            return None
+        # Attempt `QUIT` only when the FTP stream and control socket are available.
+        has_active_ftp_stream = (
+            socket_stream is not None
+            and not getattr(socket_stream, "closed", False)
+            and getattr(ftp, "file", None) is not None
+        )
+        should_send_quit = send_quit and socket is not None and has_active_ftp_stream
 
         try:
-            if getattr(ftp, "file", None) is None:
-                return None
-
-            ftp.quit()
-        except _FTP_CLOSE_ERRORS:
-            try:
+            if should_send_quit:
+                try:
+                    ftp.quit()
+                except _FTP_CLOSE_ERRORS:
+                    # Fall back to closing the socket if `QUIT` cannot finish.
+                    ftp.close()
+            else:
+                # Close directly when graceful shutdown is disabled or unavailable.
                 ftp.close()
-            except _FTP_CLOSE_ERRORS as err:
-                logger.exception("Unable to close the FTP connection safely.")
-                raise FTPError(
-                    "Failed to safely close the FTP connection to: {0!s}:{1!s}".format(
-                        self._connection_parameters.host,
-                        self._connection_parameters.port,
-                    )
-                ) from err
+        except _FTP_CLOSE_ERRORS as err:
+            logger.exception("Unable to close the FTP connection safely.")
+
+            raise FTPError(
+                "Failed to safely close the FTP connection to: {0!s}:{1!s}".format(
+                    self._connection_parameters.host,
+                    self._connection_parameters.port,
+                )
+            ) from err
 
     async def close(self) -> None:
         """Safely closes all FTP connections in the pool."""
@@ -402,17 +728,20 @@ class FTPPoolExecutor:
                     except Exception:
                         break
 
+            # Add tracked connections to the cleanup set and clear both tracking sets.
             connections.update(self._connections)
             self._connections.clear()
+            self._queued_connections.clear()
 
             for connection in connections:
                 try:
-                    self._close_connection(connection)
+                    self._close_connection(connection, send_quit=False)
                 except Exception:
                     logger.exception("Failed to close an FTP connection.")
 
             if self._owns_executor:
                 self._executor.shutdown()
+                self._executor_shutdown = True
 
             return None
 
@@ -420,16 +749,21 @@ class FTPPoolExecutor:
 
         if getattr(self, "_pool", None) is None:
             logger.error("There is no active connection pool available to close.")
+
             raise RuntimeError(
                 "The connection pool is either inactive or previously closed."
             )
 
         async with self._lock:
             if self._closed:
+                await self._shutdown_executor()
+
                 return None
 
             # Mark closed immediately to stop new gets.
             self._closed = True
+            for task in self._tasks_waiting_for_connection.copy():
+                task.cancel()
 
             # Empty the pool to retrieve all currently idle connections.
             connections = set()
@@ -439,31 +773,42 @@ class FTPPoolExecutor:
                 except asyncio.QueueEmpty:
                     break
 
-            # This will forcibly close connections that might be in use.
+            # Include checked-out connections so shutdown closes them too.
             connections.update(self._connections)
 
-            # Wipe the tracked set after promoting all connections to strong references.
+            # Clear both tracking sets after copying their connections for cleanup.
             self._connections.clear()
+            self._queued_connections.clear()
 
             # Provide a resilient close wrapper that absorbs errors so cleanup
             # continues uninterrupted.
             def _close(ftp: FTP) -> None:
                 try:
-                    self._close_connection(ftp)
+                    self._close_connection(ftp, send_quit=False)
                 except Exception:
                     logger.exception("Failed to close an FTP connection.")
 
-            if connections:
-                tasks = [
-                    loop.run_in_executor(self._executor, _close, connection)
-                    for connection in connections
-                ]
-                await asyncio.gather(*tasks)
+            try:
+                if connections:
+                    # Run blocking connection closes in executor threads.
+                    tasks = [
+                        loop.run_in_executor(self._executor, _close, connection)
+                        for connection in connections
+                    ]
+                    close_task = asyncio.gather(*tasks)
+                    try:
+                        # Shield the close operation so cancellation does not stop the
+                        # cleanup.
+                        await asyncio.shield(close_task)
+                    except asyncio.CancelledError:
+                        # Finish closing every connection before propagating
+                        # cancellation.
+                        await close_task
 
-            logger.debug(
-                "All FTP connections in the pool and tracked set have been closed."
-            )
+                        raise
 
-            # Run shutdown in a separate thread to avoid blocking the loop.
-            if self._owns_executor:
-                await asyncio.to_thread(self._executor.shutdown)
+                logger.debug(
+                    "All FTP connections in the pool and tracked set have been closed."
+                )
+            finally:
+                await self._shutdown_executor()

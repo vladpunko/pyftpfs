@@ -27,5 +27,4 @@ __all__ = [
     "FTPPathNotAbsoluteError",
 ]
 
-# Configure package logging when pyftpfs is imported.
 logger_wrapper.setup()
