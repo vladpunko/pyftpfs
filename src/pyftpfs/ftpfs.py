@@ -256,6 +256,8 @@ class FTPFileSystem:
                 )
                 decoded = raw_payload.decode(fallback_encoding)
 
+            # Release the raw listing before creating the split line list.
+            del raw_payload
             entries = decoded.splitlines()
         logger.debug("Received %d FTP listing lines.", len(entries))
 
