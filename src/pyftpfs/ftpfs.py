@@ -233,22 +233,19 @@ class FTPFileSystem:
 
         await loop.run_in_executor(self._pool.executor, ftp.cwd, path)
 
-        # Capture raw bytes to avoid decode failures inside ftplib for atypical
-        # server encodings: we decode explicitly with a fallback.
-        raw_entries: list[bytes] = []
+        # Capture raw bytes to preserve the fallback for atypical server encodings.
+        raw_payload = bytearray()
         await loop.run_in_executor(
-            self._pool.executor, ftp.retrbinary, "LIST -a", raw_entries.append
+            self._pool.executor, ftp.retrbinary, "LIST -a", raw_payload.extend
         )
 
         entries: list[str] = []
-        if raw_entries:
-            raw_payload = b"".join(raw_entries)
-
+        if raw_payload:
             encoding = getattr(ftp, "encoding", "utf-8")
             try:
                 decoded = raw_payload.decode(encoding)
             except UnicodeDecodeError:
-                # Latin-1 provides a lossless 1:1 byte mapping for any payload.
+                # Use `Latin-1` because it can decode every byte value.
                 fallback_encoding = "latin-1"
                 logger.warning(
                     "Failed to decode FTP using %r for: %r\n"
@@ -260,14 +257,14 @@ class FTPFileSystem:
                 decoded = raw_payload.decode(fallback_encoding)
 
             entries = decoded.splitlines()
-        logger.debug(repr(entries))
+        logger.debug("Received %d FTP listing lines.", len(entries))
 
         for entry in entries:
             line = entry.rstrip("\r\n")
             # Skip empty or malformed lines.
             # A valid line begins with a 10-character permission field.
             if not line or len(line) < 10:
-                logger.debug("Skipping malformed entry: %r", entry)
+                logger.debug("Skipping malformed entry: %r", line)
 
                 continue
 
@@ -284,7 +281,7 @@ class FTPFileSystem:
                 except ValueError:
                     logger.debug(
                         "Skipping size parse for entry with non-numeric size: %r",
-                        entry,
+                        line,
                     )
 
             name = match.group("name")
