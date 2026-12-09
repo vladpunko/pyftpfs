@@ -517,7 +517,21 @@ class FTPFileSystem:
             This coroutine is defined as an inner function to simplify binding
             to the correct event loop.
             """
-            ftp = await self._pool.get()
+            try:
+                ftp = await self._pool.get()
+            except asyncio.CancelledError:
+                raise
+
+            except Exception as err:
+                logger.exception("Failed to acquire an FTP connection for traversal.")
+                # Stop traversal so other workers and the scheduler can clean up.
+                stop_event.set()
+                # Preserve the first failure for the scheduler to propagate.
+                if not worker_error.done():
+                    worker_error.set_exception(err)
+
+                return
+
             try:
                 while True:
                     try:
