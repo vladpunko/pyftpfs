@@ -5,40 +5,148 @@
 
 import ftplib
 import socket
-import struct
 import typing
 
 __all__ = ["FTP"]
 
-_BUFFER_SIZE: typing.Final[int] = 1_048_576  # 1 MB
+_BUFFER_SIZE: typing.Final[int] = 1_048_576  # 1 MiB
 
 
 def _set_socket_options(sock: socket.socket) -> None:
-    """Optimizes socket options.
+    """Apply socket options to the FTP control socket.
 
     Parameters
     ----------
     sock : socket.socket
-        The socket to configure.
+        FTP control socket to configure.
     """
-    # Maximize data throughput on high-speed or high-latency networks.
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, _BUFFER_SIZE)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, _BUFFER_SIZE)
-
     # Lower latency for small commands.
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
-    # Keep the connection alive while idle, ensuring that pooled sockets remain
-    # open and ready for reuse without being closed by timeouts or network inactivity.
+    # Enable TCP keepalive probes managed by the operating system.
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-
-    # Instantly close and recreate sockets, avoiding delays and preventing
-    # exhaustion of system resources.
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 
 
 class FTP(ftplib.FTP):
-    """FTP subclass that applies custom socket settings after connecting."""
+    """FTP client with socket tuning and absolute-listing support."""
+
+    # Record whether this connection has switched to binary mode.
+    _is_binary_mode_active: bool = False
+
+    def _send_cmd_with_type_cache(
+        self, cmd: str, func: typing.Callable[[str], str]
+    ) -> str:
+        """Send commands while reusing the confirmed binary mode."""
+        command = cmd.upper().strip()
+        if not command.startswith("TYPE "):
+            return func(cmd)
+
+        # Reuse the cached success instead of sending `TYPE I` again.
+        if command == "TYPE I" and self._is_binary_mode_active:
+            return "200 TYPE I is active"
+
+        self._is_binary_mode_active = False
+        res = func(cmd)
+        self._is_binary_mode_active = command == "TYPE I" and res.startswith("2")
+
+        return res
+
+    def sendcmd(self, cmd: str) -> str:
+        """Wrap the base command method with a speed optimization.
+
+        Repeated `TYPE I` commands are skipped while binary mode remains active
+        on this connection. Other `TYPE` commands clear the cached state before
+        they are sent.
+
+        Parameters
+        ----------
+        cmd : str
+            FTP command to send.
+
+        Returns
+        -------
+        str
+            Server response or local success response if binary mode is active.
+        """
+        return self._send_cmd_with_type_cache(cmd, super().sendcmd)
+
+    def voidcmd(self, cmd: str) -> str:
+        """Wrap the base method to optimize repeated transfer mode commands.
+
+        When binary mode is active, repeated `TYPE I` requests use the cached
+        success response. Other transfer type requests invalidate the cache
+        before they are sent.
+
+        Parameters
+        ----------
+        cmd : str
+            FTP command to send.
+
+        Returns
+        -------
+        str
+            Server response after a successful command, or cached success
+            response when binary mode is active.
+        """
+        return self._send_cmd_with_type_cache(cmd, super().voidcmd)
+
+    def listdir(
+        self, path: str, callback: typing.Callable[[bytes], typing.Any]
+    ) -> str:
+        """Request a directory listing that includes hidden entries.
+
+        The supplied path is listed with `LIST -a`, which requests hidden
+        entries. The FTP server may omit them based on its configuration. Each
+        received data block is passed to `callback` without parsing.
+
+        Parameters
+        ----------
+        path : str
+            Remote directory to list.
+
+        callback : typing.Callable[[bytes], typing.Any]
+            Function that receives each block of listing data.
+
+        Returns
+        -------
+        str
+            Final FTP response after the listing transfer completes.
+        """
+        return self.retrbinary("LIST -a {0!s}".format(path), callback)
+
+    def transfercmd(
+        self, cmd: str, rest: str | None = None
+    ) -> socket.socket:
+        """Open an FTP data connection for a transfer.
+
+        The base method opens the data connection. For `LIST` commands, this
+        method sets the configured receive buffer for large directory listings.
+        Other commands retain their default buffer.
+
+        Parameters
+        ----------
+        cmd : str
+            FTP transfer command to send.
+
+        rest : str, optional
+            Marker sent with `REST` to resume a transfer.
+
+        Returns
+        -------
+        socket.socket
+            Connected data socket for the transfer.
+        """
+        connection = super().transfercmd(cmd, rest)
+        if cmd.upper().startswith("LIST"):
+            try:
+                connection.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_RCVBUF, _BUFFER_SIZE
+                )
+            except OSError:
+                # Keep the listing usable when the requested buffer is unavailable.
+                pass
+
+        return connection
 
     def connect(
         self,
@@ -68,6 +176,9 @@ class FTP(ftplib.FTP):
         str
             Server welcome message.
         """
+        self._is_binary_mode_active = False  # clear cached mode before reconnecting
+
+        # Let the base class establish the connection and read the welcome message.
         welcome = super().connect(host, port, timeout, source_address)
 
         if hasattr(self, "sock") and self.sock:
