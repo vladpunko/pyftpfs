@@ -121,7 +121,7 @@ class FTP(ftplib.FTP):
         return self.retrbinary(command, callback)
 
     def transfercmd(
-        self, cmd: str, rest: str | None = None
+        self, cmd: str, rest: int | str | None = None
     ) -> socket.socket:
         """Open an FTP data connection for a transfer.
 
@@ -134,7 +134,7 @@ class FTP(ftplib.FTP):
         cmd : str
             FTP transfer command to send.
 
-        rest : str, optional
+        rest : int or str, optional
             Marker sent with `REST` to resume a transfer.
 
         Returns
