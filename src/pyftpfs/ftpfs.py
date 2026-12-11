@@ -6,6 +6,7 @@
 import asyncio
 import collections
 import collections.abc
+import contextlib
 import dataclasses
 import enum
 import ftplib
@@ -170,6 +171,10 @@ class _PendingDirectories:
             self._spill.close()
 
 
+# Preserves the return type of FTP commands executed in the thread pool.
+_FTPResponseT = typing.TypeVar("_FTPResponseT")
+
+
 class FTPEntryType(int, enum.Enum):
     DIRECTORY = 0
     FILE = 1
@@ -260,14 +265,42 @@ class FTPFileSystem:
     async def __aexit__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         await self._pool.close()
 
+    async def _run_ftp_command(
+        self, command: typing.Callable[..., _FTPResponseT], *args: typing.Any
+    ) -> _FTPResponseT:
+        """Keeps the FTP connection reserved until the worker finishes the command."""
+        loop = asyncio.get_running_loop()
+
+        operation = loop.run_in_executor(self._pool.executor, command, *args)
+        try:
+            return await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            # The worker thread cannot be cancelled. Wait before the caller can
+            # return this connection to the pool.
+            while not operation.done():
+                try:
+                    await asyncio.shield(operation)
+                except asyncio.CancelledError:
+                    continue
+
+                except Exception:
+                    break
+
+            if not operation.cancelled():
+                try:
+                    operation.result()
+                except Exception:
+                    pass
+
+            raise
+
     async def _listdir(
         self,
         path: str | os.PathLike,
         ftp: FTP,
         *,
-        visited: set[str] | None = None,
         with_cwd: bool = True,
-    ) -> typing.AsyncIterator[FTPPath]:
+    ) -> typing.AsyncGenerator[FTPPath, None]:
         """Retrieves the directory contents from the remote FTP server.
 
         Notes
@@ -276,8 +309,6 @@ class FTPFileSystem:
         assumptions. FTP servers that do not follow Unix conventions may produce
         responses that are not compatible with this parser.
         """
-        loop = asyncio.get_running_loop()
-
         if isinstance(path, os.PathLike):
             path = os.fspath(path)
 
@@ -310,23 +341,23 @@ class FTPFileSystem:
             logger.error(
                 "The remote path is not absolute and does not start from the root."
             )
-            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
+            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!s}")
 
-        logger.debug("Listing remote directory: %r", path)
+        logger.debug("Listing remote directory: %s", path)
 
         # Keep raw bytes so decoding can fall back for atypical server encodings.
         raw_payload = bytearray()
-        requested_path = path
+        requested_path: str | None = path
         if with_cwd:
-            await loop.run_in_executor(self._pool.executor, ftp.cwd, path)
+            await self._run_ftp_command(ftp.cwd, path)
             # The FTP session is already in this directory, so no path is needed.
             requested_path = None
 
-        await loop.run_in_executor(
-            self._pool.executor,
-            ftp.listdir,
-            requested_path,
-            raw_payload.extend,
+        await self._run_ftp_command(ftp.listdir, requested_path, raw_payload.extend)
+        logger.debug(
+            "Downloaded %d bytes while listing remote directory: %s",
+            len(raw_payload),
+            path,
         )
 
         entries: list[str] = []
@@ -338,7 +369,7 @@ class FTPFileSystem:
                 # Use `Latin-1` because it can decode every byte value.
                 fallback_encoding = "latin-1"
                 logger.warning(
-                    "Failed to decode FTP using %r for: %r\n"
+                    "Failed to decode FTP using %r for: %s\n"
                     "Message decoded with: %r",
                     encoding,
                     path,
@@ -386,6 +417,11 @@ class FTPFileSystem:
 
             symlink_target: str | None = None
             if is_symlink:
+                # Unix `LIST` output cannot distinguish this delimiter in a link
+                # name from the delimiter before its target.
+                if name.count(self._SYMLINK_SEP) > 1:
+                    raise FTPError(f"Ambiguous symlink listing entry: {name!r}")
+
                 try:
                     name, symlink_target = name.split(self._SYMLINK_SEP, maxsplit=1)
                 except ValueError:
@@ -410,24 +446,6 @@ class FTPFileSystem:
                 continue
 
             abspath = posixpath.join(path, name)
-
-            if is_symlink and visited is not None and symlink_target is not None:
-                # Resolve symlink targets and skip cycles when the normalized
-                # destination has already been visited during traversal.
-                resolved_target = symlink_target
-                if not symlink_target.startswith(posixpath.sep):
-                    resolved_target = posixpath.join(path, symlink_target)
-
-                normalized_target = posixpath.normpath(resolved_target)
-                if normalized_target in visited:
-                    logger.debug(
-                        "Skipping symlink cycle: %r to %r",
-                        abspath,
-                        normalized_target,
-                    )
-                    continue
-                # Track symlink targets only to avoid unbounded growth for large trees.
-                visited.add(normalized_target)
 
             entry_type = FTPEntryType.FILE
             if is_dir:
@@ -472,30 +490,42 @@ class FTPFileSystem:
         FTPError
             If an FTP-related error occurs during listing.
         """
-        async with self._pool.acquire() as ftp:
-            try:
-                async for entry in self._listdir(path, ftp=ftp, with_cwd=with_cwd):
+        entries_iterator: typing.AsyncGenerator[FTPPath, None] | None = None
+        try:
+            async with self._pool.acquire() as ftp:
+                entries_iterator = self._listdir(path, ftp=ftp, with_cwd=with_cwd)
+                # Fetch the first entry while holding the connection, then release
+                # it before yielding results to the caller.
+                initial_entry = await anext(entries_iterator, None)
+
+            if initial_entry is not None:
+                yield initial_entry
+                async for entry in entries_iterator:
                     yield entry
-            except (FTPPathError, FTPPathNotAbsoluteError):
-                raise
+        # Preserve library and path errors so callers receive their original types.
+        except (FTPError, FTPPathError, FTPPathNotAbsoluteError):
+            raise
 
-            except ftplib.all_errors as err:
-                logger.exception(
-                    "The FTP server returned an error during directory listing."
-                )
-                raise FTPError(f"Failed to list this directory: {path!r}") from err
+        except ftplib.all_errors as err:
+            logger.exception(
+                "The FTP server returned an error during directory listing."
+            )
+            raise FTPError(f"Failed to list this directory: {path!s}") from err
 
-            except Exception as err:
-                logger.exception(
-                    "Failed to parse directory listing from the FTP server."
-                )
-                raise FTPError(
-                    f"Failed to parse directory listing for: {path!r}"
-                ) from err
+        except Exception as err:
+            logger.exception(
+                "Failed to parse directory listing from the FTP server."
+            )
+            raise FTPError(
+                f"Failed to parse directory listing for: {path!s}"
+            ) from err
+        finally:
+            if entries_iterator is not None:
+                await entries_iterator.aclose()
 
     async def walk(
         self, path: str | os.PathLike, *, with_cwd: bool = True
-    ) -> typing.AsyncIterator[tuple[str, FTPPath]]:
+    ) -> typing.AsyncGenerator[tuple[str, FTPPath], None]:
         """Asynchronously traverses a remote FTP directory tree.
 
         - Uses worker coroutines to parallelize listing operations across
@@ -540,6 +570,8 @@ class FTPFileSystem:
         back to the scheduler to avoid deadlocks when the bound is 1, while the
         output queue remains bounded to apply backpressure. Discovered paths
         spill to a temporary file when the memory buffer fills.
+        Close the iterator with `aclose()` if traversal ends before exhaustion
+        so worker connections return to the pool promptly.
         """
         loop = asyncio.get_running_loop()
 
@@ -575,9 +607,9 @@ class FTPFileSystem:
             logger.error(
                 "The remote path is not absolute and does not start from the root."
             )
-            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
+            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!s}")
 
-        logger.debug("Starting remote directory walk: %r", path)
+        logger.debug("Starting remote directory walk: %s", path)
         stop_event = asyncio.Event()
         worker_error = loop.create_future()
 
@@ -603,10 +635,6 @@ class FTPFileSystem:
         # Root directory counts as the first outstanding unit of work.
         tracker = _OutstandingDirectoryTracker(initial=1)
         await _schedule_directory(path)
-
-        # Track only normalized symlink targets (seeded with the root) to
-        # prevent cycles without retaining every directory path in memory.
-        visited: set[str] = {posixpath.normpath(path)}
 
         # Spill excess discoveries so workers can finish listing without
         # waiting for scheduling capacity.
@@ -637,17 +665,18 @@ class FTPFileSystem:
                 while True:
                     try:
                         dirpath = await queue.get()
-                        logger.debug("Processing directory from queue: %r", dirpath)
+                        logger.debug("Processing directory from queue: %s", dirpath)
                     except asyncio.CancelledError:
                         break
                     try:
                         async for entry in self._listdir(
                             dirpath,
                             ftp=ftp,
-                            visited=visited,
                             with_cwd=with_cwd,
                         ):
                             await output_queue.put((dirpath, entry))
+                            # Schedule only real directories so symlinks cannot
+                            # create traversal cycles.
                             if entry.is_dir():
                                 tracker.increment()
                                 pending_directories.add(entry.entry_path)
@@ -655,7 +684,9 @@ class FTPFileSystem:
                         raise
                     except Exception as err:
                         logger.exception(
-                            "An unexpected error occurred at this program runtime."
+                            "An unexpected error occurred at this program runtime. "
+                            "Directory listing failed for: %s",
+                            dirpath,
                         )
                         stop_event.set()
                         if not worker_error.done():
@@ -783,7 +814,7 @@ class FTPFileSystem:
 
                     output_queue.task_done()
 
-                logger.debug("Finished remote directory walk: %r", path)
+                logger.debug("Finished remote directory walk: %s", path)
         except asyncio.CancelledError:
             cancelled = True
 
@@ -802,19 +833,20 @@ class FTPFileSystem:
                 for worker in workers:
                     worker.cancel()
 
+                worker_results = asyncio.gather(*workers, return_exceptions=True)
                 if aborting:
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.gather(*workers, return_exceptions=True),
-                            timeout=0.1,  # bound worker cleanup during abort
-                        )
-                    except asyncio.TimeoutError:
+                    # A timed wait returns even if a cancelled worker still has
+                    # an FTP command running in the executor.
+                    done, _ = await asyncio.wait(
+                        {worker_results}, timeout=0.1
+                    )
+                    if not done:
                         if cancelled:
                             logger.warning("The walk operation was cancelled.")
                         else:
                             logger.warning("The walk operation was aborted.")
                 else:
-                    await asyncio.gather(*workers, return_exceptions=True)
+                    await worker_results
 
                 if join_task is not None and not join_task.done():
                     join_task.cancel()
@@ -845,8 +877,6 @@ class FTPFileSystem:
     @functools.singledispatchmethod
     async def makedirs(self, paths: typing.Iterable[str | os.PathLike]) -> None:
         """Recursively creates multiple directories on the remote FTP server."""
-        loop = asyncio.get_running_loop()
-
         if not isinstance(paths, collections.abc.Iterable) or isinstance(
             paths, (os.PathLike, bytes, bytearray, str)
         ):
@@ -894,7 +924,7 @@ class FTPFileSystem:
                     logger.error(
                         "The path is relative rather than starting at the root."
                     )
-                    raise FTPPathNotAbsoluteError(f"Ambiguous path: {path!r}")
+                    raise FTPPathNotAbsoluteError(f"Ambiguous path: {path!s}")
 
                 # Parse path using the trie.
                 pathtrie.insert(path)
@@ -904,51 +934,45 @@ class FTPFileSystem:
                     continue
 
                 try:
-                    await loop.run_in_executor(self._pool.executor, ftp.cwd, dirpath)
+                    await self._run_ftp_command(ftp.cwd, dirpath)
                 except ftplib.all_errors as err:
                     if not isinstance(err, ftplib.error_perm):
                         logger.exception("Failed to validate the remote directory.")
                         raise FTPError(
-                            f"Failed to access remote directory: {dirpath!r}"
+                            f"Failed to access remote directory: {dirpath!s}"
                         ) from err
 
                     try:
-                        logger.debug("Creating a new directory: %r", dirpath)
+                        logger.debug("Creating a new directory: %s", dirpath)
                         # Attempt to create the required directory.
-                        await loop.run_in_executor(
-                            self._pool.executor, ftp.mkd, dirpath
-                        )
+                        await self._run_ftp_command(ftp.mkd, dirpath)
                         logger.debug(
-                            "Successfully created a new remote directory: %r", dirpath
+                            "Successfully created a new remote directory: %s", dirpath
                         )
                     except ftplib.error_perm as err:
                         # This accommodates servers that block `MKD` for existing
                         # directories without depending on server response messages.
                         try:
-                            await loop.run_in_executor(
-                                self._pool.executor, ftp.cwd, dirpath
-                            )
+                            await self._run_ftp_command(ftp.cwd, dirpath)
                         except ftplib.all_errors:
                             logger.exception(
                                 "Creation of the remote directory did not succeed."
                             )
                             raise FTPError(
-                                f"Remote directory setup failed: {dirpath!r}"
+                                f"Remote directory setup failed: {dirpath!s}"
                             ) from err
 
                     except ftplib.all_errors as err:
                         # Even on non-permission FTP errors, verify whether the
                         # directory was created before failing hard.
                         try:
-                            await loop.run_in_executor(
-                                self._pool.executor, ftp.cwd, dirpath
-                            )
+                            await self._run_ftp_command(ftp.cwd, dirpath)
                         except ftplib.all_errors:
                             logger.exception(
                                 "The remote directory could not be initialized."
                             )
                             raise FTPError(
-                                f"FTP server directory creation failed: {dirpath!r}"
+                                f"FTP server directory creation failed: {dirpath!s}"
                             ) from err
 
     @makedirs.register(os.PathLike)
@@ -979,8 +1003,6 @@ class FTPFileSystem:
 
     async def _rm(self, path: str | os.PathLike, ftp: FTP) -> None:
         """Remove a single remote path using the provided FTP connection."""
-        loop = asyncio.get_running_loop()
-
         if isinstance(path, os.PathLike):
             path = os.fspath(path)
 
@@ -1011,23 +1033,23 @@ class FTPFileSystem:
             logger.error(
                 "The remote path must be absolute and start from the root directory."
             )
-            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
+            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!s}")
 
         if posixpath.normpath(path) in (posixpath.sep, posixpath.sep * 2):
             logger.error("The system does not allow deletion of the root directory.")
             raise ValueError(
-                f"An attempt to delete the FTP root directory was prevented: {path!r}"
+                f"An attempt to delete the FTP root directory was prevented: {path!s}"
             )
 
         try:
-            logger.debug("Attempting to delete: %r", path)
-            await loop.run_in_executor(self._pool.executor, ftp.delete, path)
-            logger.debug("File deletion succeeded: %r", path)
+            logger.debug("Attempting to delete: %s", path)
+            await self._run_ftp_command(ftp.delete, path)
+            logger.debug("File deletion succeeded: %s", path)
         except ftplib.all_errors as err:
             logger.exception(
                 "Could not delete file due to an unexpected FTP server response."
             )
-            raise FTPError(f"FTP server refused to delete file: {path!r}") from err
+            raise FTPError(f"FTP server refused to delete file: {path!s}") from err
 
     async def rm(self, path: str | os.PathLike) -> None:
         """Deletes a single file from the remote FTP server.
@@ -1055,13 +1077,64 @@ class FTPFileSystem:
         async with self._pool.acquire() as ftp:
             await self._rm(path, ftp=ftp)
 
-    async def rmtree(self, path: str | os.PathLike) -> None:
+    async def _check_directory_path(self, path: str, ftp: FTP) -> None:
+        """Verifies every target path component before recursive removal.
+
+        Each parent directory is listed before checking the next component.
+        Files and symbolic links are rejected so deletion cannot traverse
+        through a non-directory entry. The FTP account must be allowed to list
+        each parent directory in the target path.
+        """
+        path = posixpath.normpath(path)
+        # Preserve a double-slash root while extracting path segments.
+        parent = posixpath.sep * (2 if path.startswith("//") else 1)
+
+        for segment in path[len(parent) :].split(posixpath.sep):
+            segment_path = posixpath.join(parent, segment)
+            logger.debug(
+                "Checking directory component %r from parent %r before listing "
+                "entries.",
+                segment_path,
+                parent,
+            )
+            try:
+                async for entry in self._listdir(parent, ftp=ftp):
+                    if entry.name != segment:
+                        continue
+
+                    if not entry.is_dir():
+                        raise FTPPathError(
+                            f"Cannot remove through link or file: {segment_path!s}"
+                        )
+
+                    break
+                else:
+                    raise FTPPathError(
+                        f"Cannot verify the directory path: {segment_path!s}"
+                    )
+            except ftplib.all_errors as err:
+                raise FTPError(
+                    f"Failed to inspect the parent directory: {parent!s}"
+                ) from err
+
+            # Use the verified segment as the parent for the next component.
+            parent = segment_path
+            logger.debug("Verified directory component: %s", parent)
+
+    async def rmtree(
+        self, path: str | os.PathLike, *, check_symlinks: bool = True
+    ) -> None:
         """Recursively removes a directory tree from the remote FTP server.
 
         Parameters
         ----------
         path : str or os.PathLike
             Absolute path to the directory tree root on the FTP server to remove.
+
+        check_symlinks : bool
+            Checks every path component before deletion. The check is enabled
+            by default and uses entry types reported by the FTP server. Set it
+            to `False` only for trusted paths.
 
         Raises
         ------
@@ -1086,8 +1159,6 @@ class FTPFileSystem:
         with the connection pool that can occur if directory walking and file
         deletion contend for pooled connections. The algorithm is memory-safe.
         """
-        loop = asyncio.get_running_loop()
-
         if isinstance(path, os.PathLike):
             path = os.fspath(path)
 
@@ -1122,16 +1193,20 @@ class FTPFileSystem:
             logger.error(
                 "The remote path must be absolute and start from the root directory."
             )
-            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
+            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!s}")
 
         if posixpath.normpath(path) in (posixpath.sep, posixpath.sep * 2):
             logger.error(
                 "The root directory cannot be deleted under any circumstances."
             )
-            raise ValueError(f"Prevented deletion of the FTP root directory: {path!r}")
+            raise ValueError(f"Prevented deletion of the FTP root directory: {path!s}")
 
         stack: list[tuple[str, bool]] = [(path, False)]
         async with self._pool.acquire() as ftp:
+            if check_symlinks:
+                # Verify each target component before recursive deletion.
+                await self._check_directory_path(path, ftp)
+
             while stack:
                 dirpath, is_visited = stack.pop()
 
@@ -1140,11 +1215,12 @@ class FTPFileSystem:
                         continue
 
                     try:
-                        logger.debug("Attempting to remove directory: %r", dirpath)
-                        await loop.run_in_executor(
-                            self._pool.executor, ftp.rmd, dirpath
-                        )
-                        logger.debug("Remote directory has been removed: %r", dirpath)
+                        logger.debug("Attempting to remove directory: %s", dirpath)
+                        # Some servers reject removal of the current directory.
+                        parent = posixpath.dirname(dirpath.rstrip(posixpath.sep))
+                        await self._run_ftp_command(ftp.cwd, parent or posixpath.sep)
+                        await self._run_ftp_command(ftp.rmd, dirpath)
+                        logger.debug("Remote directory has been removed: %s", dirpath)
                     except ftplib.all_errors as err:
                         logger.exception("The directory could not be removed.")
                         raise FTPError(
@@ -1162,32 +1238,37 @@ class FTPFileSystem:
 
                             continue
 
-                        logger.debug("Attempting to remove: %r", entry.entry_path)
-                        await loop.run_in_executor(
-                            self._pool.executor, ftp.delete, entry.entry_path
-                        )
-                        logger.debug("File has been removed: %r", entry.entry_path)
+                        logger.debug("Attempting to remove: %s", entry.entry_path)
+                        await self._run_ftp_command(ftp.delete, entry.entry_path)
+                        logger.debug("File has been removed: %s", entry.entry_path)
                 except ftplib.all_errors as err:
                     logger.exception(
                         "An FTP error occurred while processing directory entries."
                     )
                     raise FTPError(
-                        f"Failed to process directory entries for: {dirpath!r}"
+                        f"Failed to process directory entries for: {dirpath!s}"
                     ) from err
 
                 except Exception as err:
                     logger.exception(
                         "An unexpected issue arose during directory entry processing."
                     )
-                    raise FTPError(f"Unable to process directory: {dirpath!r}") from err
+                    raise FTPError(f"Unable to process directory: {dirpath!s}") from err
 
-    async def rmtree2(self, path: str | os.PathLike) -> None:
+    async def rmtree2(
+        self, path: str | os.PathLike, *, check_symlinks: bool = True
+    ) -> None:
         """Recursively removes a directory tree using concurrent traversal.
 
         Parameters
         ----------
         path : str or os.PathLike
             Absolute path to the directory tree root on the FTP server to remove.
+
+        check_symlinks : bool
+            Checks every path component before deletion. The check is enabled
+            by default and uses entry types reported by the FTP server. Set it
+            to `False` only for trusted paths.
 
         Raises
         ------
@@ -1218,8 +1299,6 @@ class FTPFileSystem:
         number of directories, so the single-connection `rmtree` remains the safest
         option for extremely deep or massive trees.
         """
-        loop = asyncio.get_running_loop()
-
         if isinstance(path, os.PathLike):
             path = os.fspath(path)
 
@@ -1252,19 +1331,19 @@ class FTPFileSystem:
             logger.error(
                 "An absolute path beginning at the root directory is mandatory."
             )
-            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
+            raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!s}")
 
         if posixpath.normpath(path) in (posixpath.sep, posixpath.sep * 2):
             logger.error("The root directory is protected against deletion.")
             raise ValueError(
-                f"The FTP root directory is protected and cannot be removed: {path!r}"
+                f"The FTP root directory is protected and cannot be removed: {path!s}"
             )
 
         # A backup option when the pool is too small.
         capacity = max(1, self._connection_parameters.max_connections)
         if capacity <= 1:
             logger.debug("Using sequential tree removal with one FTP connection.")
-            await self.rmtree(path)
+            await self.rmtree(path, check_symlinks=check_symlinks)
 
             return None
 
@@ -1275,30 +1354,43 @@ class FTPFileSystem:
         # and deadlock when we need a connection for deletions.
         ftp = await self._pool.get()
         try:
-            async for _, entry in self.walk(path):
-                entry_path = entry.entry_path
-                if not entry_path.startswith(root_prefix):
-                    logger.error(
-                        "The walk encountered a path outside the expected directory."
-                    )
+            if check_symlinks:
+                # Verify each target component before recursive deletion.
+                await self._check_directory_path(path, ftp)
+            else:
+                # Move outside the target before deleting anything. Some
+                # servers reject removal of the session's current directory.
+                parent = posixpath.dirname(path.rstrip(posixpath.sep))
+                try:
+                    await self._run_ftp_command(ftp.cwd, parent or posixpath.sep)
+                except ftplib.all_errors as err:
                     raise FTPError(
-                        "Walk yielded a path outside the target root: {0!r}.".format(
-                            entry_path
+                        f"Failed to access the target's parent directory: {parent!s}"
+                    ) from err
+
+            async with contextlib.aclosing(self.walk(path)) as entries:
+                async for _, entry in entries:
+                    entry_path = entry.entry_path
+                    if not entry_path.startswith(root_prefix):
+                        logger.error("Walk found a path outside the root.")
+                        raise FTPError(
+                            "Walk yielded a path outside the target root: {0!s}".format(
+                                entry_path
+                            )
                         )
-                    )
-                if entry.is_dir():
-                    if path == posixpath.sep:
-                        relative_path = entry_path.lstrip(posixpath.sep)
-                    else:
-                        relative_path = entry_path[len(root_prefix) :]
+                    if entry.is_dir():
+                        if path == posixpath.sep:
+                            relative_path = entry_path.lstrip(posixpath.sep)
+                        else:
+                            relative_path = entry_path[len(root_prefix) :]
 
-                    if relative_path:
-                        pathtrie.insert(relative_path)
+                        if relative_path:
+                            pathtrie.insert(relative_path)
 
-                    continue
+                        continue
 
-                # Try to remove an entry.
-                await self._rm(entry_path, ftp=ftp)
+                    # Try to remove an entry.
+                    await self._rm(entry_path, ftp=ftp)
 
             for relative_path in reversed(pathtrie):
                 if not relative_path:
@@ -1309,9 +1401,9 @@ class FTPFileSystem:
                     continue
 
                 try:
-                    logger.debug("Attempting to remove directory: %r", dirpath)
-                    await loop.run_in_executor(self._pool.executor, ftp.rmd, dirpath)
-                    logger.debug("Remote directory has been removed: %r", dirpath)
+                    logger.debug("Attempting to remove directory: %s", dirpath)
+                    await self._run_ftp_command(ftp.rmd, dirpath)
+                    logger.debug("Remote directory has been removed: %s", dirpath)
                 except ftplib.all_errors as err:
                     logger.exception("The directory could not be removed.")
                     raise FTPError(
@@ -1320,10 +1412,10 @@ class FTPFileSystem:
 
             if path != posixpath.sep:
                 try:
-                    logger.debug("Attempting to remove target directory: %r", path)
-                    await loop.run_in_executor(self._pool.executor, ftp.rmd, path)
+                    logger.debug("Attempting to remove target directory: %s", path)
+                    await self._run_ftp_command(ftp.rmd, path)
                     logger.debug(
-                        "The specified target directory no longer exists: %r", path
+                        "The specified target directory no longer exists: %s", path
                     )
                 except ftplib.all_errors as err:
                     logger.exception("The target directory could not be removed.")
