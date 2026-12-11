@@ -1,0 +1,117 @@
+# pyftpfs agent guide
+
+Use this package for asynchronous FTP filesystem work.
+Treat the remote server as a POSIX-style filesystem.
+Keep all file-transfer work outside this package.
+
+## First decide whether pyftpfs is the right tool
+
+Use `pyftpfs` when the task needs to inspect one remote directory.
+Use `pyftpfs` when the task needs to traverse a directory tree.
+Use `pyftpfs` when the task needs to create directories.
+Use `pyftpfs` when the task needs to remove files or directory trees.
+Do not use it to download or upload file contents.
+Because FTP is an old protocol, asynchronous downloads are often a poor choice for many small files.
+Each FTP transfer can consume a control socket and a data socket, so the finite ephemeral port range can be exhausted while closed sockets remain in `TIME_WAIT` during cleanup.
+Discover paths with `pyftpfs`, then use `pycurl.CurlMulti` for bulk transfers.
+See the [PycURL `CurlMulti` documentation](https://pycurl.github.io/docs/latest/curlmultiobject.html) for the transfer loop.
+Use `pycurl.Curl` for a single file and `pycurl.CurlMulti` when coordinating multiple transfers.
+Keep `pycurl.CurlMulti` concurrency bounded and reuse connections where possible.
+
+## Connect once and reuse the filesystem
+
+Create `ConnectionParameters` with the server, credentials, and pool settings.
+Keep one `FTPFileSystem` context for the complete operation.
+
+```python
+import asyncio
+
+from pyftpfs import ConnectionParameters, FTPFileSystem
+
+async def main() -> None:
+    connection_parameters = ConnectionParameters(
+        host="ftp.example.com",
+        port=21,
+        credentials={
+          "username": "user",
+          "password": "password",
+        },
+    )
+    async with FTPFileSystem(connection_parameters) as ftpfs:
+        async for current_path, entry in ftpfs.walk("/data"):
+            print(current_path, entry.entry_path, entry.entry_type)
+
+asyncio.run(main())
+```
+
+Use absolute POSIX paths.
+Normalize paths before passing them to the library.
+Do not pass `.` or `..` components.
+Filesystem methods also accept path-like values through the `os.PathLike[str]` protocol.
+
+## Use the pool for direct FTP commands
+
+Use `FTPPoolExecutor` directly when an operation does not need filesystem traversal or path parsing.
+For example, use it to download one small file through a pooled FTP connection.
+Acquire the connection with `async with pool.acquire() as ftp` so it is returned safely after the operation.
+Run blocking `ftplib` methods through `pool.executor` so the event loop remains responsive.
+Use `pycurl.Curl` for a standalone transfer when a pool is not needed.
+
+## Choose the operation
+
+- Use `listdir(path)` to inspect one directory and consume its results with an `async for` loop.
+- Use `walk(path)` to recursively yield `(directory, entry)` pairs.
+- Use `makedirs(path)` to create a directory and its missing parents.
+- Use `rm(path)` to remove one file.
+- Use `rmtree(path)` for memory-efficient depth-first removal with one FTP connection.
+- Use `rmtree2(path)` for concurrent traversal and removal of large trees.
+
+If you stop consuming a `listdir()` or `walk()` iterator early, close it with `aclose()` or wrap it in `contextlib.aclosing()` as a context manager.
+Closing the iterator returns the reserved FTP connection and stops background workers promptly.
+
+## Select the listing mode deliberately
+
+The default `with_cwd=True` mode changes the FTP working directory before listing.
+Keep `with_cwd=True` for broad server compatibility.
+Before setting `with_cwd=False`, confirm that the server accepts these requests:
+```sh
+LIST -a /
+LIST -a /data
+LIST -a /data/archive
+```
+Test those directories with the real permissions, hidden files, unusual names, and directory paths used by the task.
+Use `with_cwd=False` only after that check.
+The library does not fall back to `with_cwd=True` when the direct listing fails.
+Change the option yourself if the server rejects the absolute form.
+Most FTP servers support the `LIST` command, but absolute `LIST -a /path` requests are not universal.
+Server settings can still hide entries even when `LIST -a` is requested.
+The package targets Unix-style FTP listings.
+Unix-style listings can be ambiguous when a symbolic-link name or target contains the ` -> ` delimiter.
+The parser rejects ambiguous entries instead of guessing.
+
+## Remove data safely
+
+Keep `check_symlinks=True` unless the target path is fully trusted.
+The check verifies each path component before deletion.
+The check prevents traversal through a file or symbolic link.
+The check requires permission to list each parent directory.
+Never remove the FTP root.
+Catch `FTPError`, `FTPPathError`, and `FTPPathNotAbsoluteError` at the operation boundary.
+Report the remote path that failed.
+Do not swallow `asyncio.CancelledError`.
+
+## Handle large trees and failures
+
+Keep `walk()` consumption moving so its bounded output queue does not apply unnecessary backpressure.
+Do not create a task for every discovered directory.
+The library bounds outstanding work.
+The library spills excess discovered paths to a temporary file when the in-memory buffer is full.
+If the server disconnects, a worker fails, or the caller cancels an operation, let the exception propagate.
+Close the filesystem context in `finally` or use `async with` so pooled connections and worker threads are released.
+
+## Transfer files separately
+
+Use paths yielded by `listdir()` or `walk()` as input to a bounded, persistent transfer client.
+Prefer `pycurl.CurlMulti` for bulk FTP downloads.
+Limit transfer concurrency and reuse connections where possible to avoid `TIME_WAIT` port exhaustion.
+Do not replace a failed filesystem walk by opening an unbounded number of one-off FTP sessions.
