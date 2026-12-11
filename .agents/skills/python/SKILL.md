@@ -1,23 +1,23 @@
 ---
 name: python
-description: Develop or refactor the codebase.
+description: Develop or refactor the `pyftpfs` codebase.
 compatibility: universal
 ---
 
 # Python
 
 ## Overview
-Use this skill for Python changes for `pyftpkit` package.
+Use this skill for Python changes for `pyftpfs` package.
 Prioritize correctness for FTP path semantics, logging, and error handling.
 Optimize for speed when it does not compromise correctness.
 
 ## Agent Interface
 - Display name: Python
 - Short description: Python develop and refactor guide
-- Default prompt: Use for `pyftpkit` Python changes. Follow conventions, keep correctness first, optimize for speed when safe, and run `make tests` if asked.
+- Default prompt: Use for `pyftpfs` Python changes. Follow conventions, keep correctness first, optimize for speed when safe, and run `make tests` if asked.
 
 ## Workflow
-1. Identify the target module under `src/pyftpkit/` and related tests.
+1. Identify the target module under `src/pyftpfs/` and related tests.
 2. Keep error and logger messages unchanged. Tests assert exact text.
 3. Update the `.pyi` stub when public APIs change.
 4. Use `posixpath` for remote FTP paths. Keep validation consistent with helpers.
@@ -27,15 +27,17 @@ Optimize for speed when it does not compromise correctness.
 ## Conventions
 - Use Python best practices and project patterns, favoring clarity, correctness, and maintainability over cleverness.
 - Keep messages and exception types aligned with existing patterns.
-- Use `logger = logging.getLogger("pyftpkit")` and log before exceptions.
-- For logs and exception messages, prefer `%r` (or `!r` when formatting strings) for string values. Use `%s` only for type names.
-- Don't catch or raise generic exceptions (`Exception`, `BaseException`). Use the most specific types available.
+- Use `logger = logging.getLogger("pyftpfs")` and log before exceptions.
+- For paths after a final colon, prefer `%s` or `!s` without a trailing period. Use `%r` or `!r` when a path is embedded in a sentence.
+- Keep backtick-wrapped words away from sentence boundaries, adjacent punctuation, and line breaks because they reduce readability.
+- Enclose technical terms, identifiers, symbols, and commands in backticks in code comments.
+- Don't catch or raise generic exception classes such as `Exception` or `BaseException` types. Use the most specific types available.
 - Normalize paths early by coercing `os.PathLike` with `os.fspath`, rejecting `bytes`, and validating emptiness or whitespace before deeper logic.
-- Remote path validation: string-like, non-empty, absolute (`/`), no `.` or `..` segments, and no `\\`.
+- Remote path validation: string-like, non-empty, absolute paths beginning with the `/` separator, no `.` or `..` segments, and no `\\` separators.
 - Use `posixpath.curdir` and `posixpath.pardir` when checking traversal segments.
-- Raise `FTPPathNotAbsoluteError` for non-absolute paths with `"Ambiguous ... path: {path!r}"` wording.
+- Raise `FTPPathNotAbsoluteError` for non-absolute paths with clear ambiguous-path wording.
 - Assume FTP servers use POSIX paths. Windows paths are not supported.
-- Use `os.path` for local filesystem paths and `posixpath` for remote FTP paths. Avoid `pathlib` for remote paths, but accept `os.PathLike` via `os.fspath`.
+- Use `os.path` for local filesystem paths and `posixpath` for remote FTP paths. Avoid `pathlib` for remote paths, but accept path-like values through the `os.fspath` function.
 - For FTP operations, catch `ftplib.all_errors`, log with `logger.exception`, and wrap in `FTPError` instead of propagating raw FTP errors.
 - Use `asyncio.get_running_loop` and `run_in_executor` for blocking FTP calls.
 - Functions must handle exceptions and ensure clean shutdown on `Ctrl+C` or errors.
@@ -57,6 +59,10 @@ Optimize for speed when it does not compromise correctness.
 - Don't use `global` or `nonlocal`. Only use nested functions in rare cases.
 - Deliver architecture-level solutions with clear tradeoffs and assumptions.
 - Keep a peer-to-peer tone and assume deep experience.
+- Use `FTPPoolExecutor` directly for raw FTP commands or a small one-off transfer when `FTPFileSystem` is unnecessary.
+- Use `connection_ping_period=None` to disable liveness checks, `0` to check every checkout, and a positive value for periodic checks.
+- Keep `with_cwd=True` unless the server has been verified to support absolute `LIST -a /path` requests.
+- Do not add a fallback from `with_cwd=False` to `with_cwd=True` because the option is an explicit caller choice.
 
 ## Async Producer and Consumer Patterns
 - Use `max_queues_size` to size bounded output queues for backpressure.
@@ -64,22 +70,23 @@ Optimize for speed when it does not compromise correctness.
 - Use separate queues for work scheduling, discovery reporting, and outputs to prevent deadlocks at low queue sizes.
 - Ensure producers stop on the first fatal error signal to prevent backlog.
 - Send the first worker error via a `Future` and optionally forward a best-effort exception to the output queue for deterministic consumer exit.
-- Track completion with counters or events instead of `queue.empty()`.
+- Track completion with counters or events instead of checking whether the queue is empty.
 - Pair `queue.get()` with `task_done()` in `finally` blocks.
 - Use short timeouts in the consumer loop to poll stop and error flags and avoid indefinite `get()` blocking.
 - Use `asyncio.wait_for` around queue drains or shutdown steps to avoid hangs.
 - On abort or cancel, set a stop signal, cancel workers, and drain queues in `finally` blocks, releasing semaphore slots for unprocessed items.
 - Shield resource cleanup (e.g., pool releases) from cancellation signals.
+- Test server disconnects, failed connection acquisition, worker errors, queue saturation, timeouts, and cancellation for hangs.
 
 ## Code Style and Formatting
 - Respect `.editorconfig`: 4-space indent, LF, trim trailing whitespace, final newline.
-- Keep line length to 88 for `.py` and 130 for `.pyi`.
+- Keep line length to 88 characters for Python files and 130 characters for stub files.
 - Always run `black` and `isort` (profile: `black`) on touched files.
 - Group imports as stdlib, third-party, then local, and keep them sorted.
 - Prefer absolute imports over relative imports.
-- Use module-qualified types with `import typing` and `import collections.abc`, not `from typing import ...`.
+- Use module-qualified types from the `typing` and `collections.abc` modules instead of importing individual names.
 - Type-annotate all defs and prefer PEP 604 unions (`str | os.PathLike`) and builtin generics (`list[str]`).
 - Exposed public API modules should define `__all__` near the top.
-- Use NumPy-style docstrings and `name : type` entries for `Parameters`, `Returns`, `Yields`, `Raises`, and `Notes`.
-- Use lazy `%`-style logger formatting, avoid f-strings, and prefer `%r` for values (`%s` only for type names).
-- End messages with a period for f-strings and `%`-style formatting unless the last token is `%r` or `!r`. Then use `"...: %r"` or `"...: {0!r}"` or `"...: {var!r}"`.
+- Use NumPy-style docstrings with typed sections for parameters, return values, yielded values, raised exceptions, and notes.
+- Use lazy percent-style logger formatting, avoid f-strings, and use repr formatting for diagnostic values while reserving string formatting for type names.
+- End messages with a period except when a path is the final value after a colon. In that case use `"...: %s"` or `"...: {0!s}"` without a final period.
