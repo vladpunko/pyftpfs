@@ -6,20 +6,17 @@
 
 import asyncio
 
-from pyftpkit.connection_parameters import ConnectionParameters
-from pyftpkit.ftpfs import FTPFileSystem
+from pyftpfs import ConnectionParameters, FTPFileSystem
 
 
 async def main() -> None:
-    connection_parameters = ConnectionParameters.model_validate(
-        {
-            "host": "127.0.0.1",
-            "port": 21,
-            "credentials": {
-                "username": "test",
-                "password": "test",
-            },
-        }
+    connection_parameters = ConnectionParameters(
+        host="127.0.0.1",
+        port=21,
+        credentials={
+            "username": "test",
+            "password": "test",
+        },
     )
     print(connection_parameters.model_dump_json(indent=2))
 

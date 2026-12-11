@@ -6,28 +6,25 @@
 
 import asyncio
 
-from pyftpkit.connection_parameters import ConnectionParameters
-from pyftpkit.ftpfs import FTPFileSystem
+from pyftpfs import ConnectionParameters, FTPFileSystem
 
 
 async def main() -> None:
-    connection_parameters = ConnectionParameters.model_validate(
-        {
-            "host": "127.0.0.1",
-            "port": 21,
-            "credentials": {
-                "username": "test",
-                "password": "test",
-            },
-        }
+    connection_parameters = ConnectionParameters(
+        host="127.0.0.1",
+        port=21,
+        credentials={
+            "username": "test",
+            "password": "test",
+        },
     )
     print(connection_parameters.model_dump_json(indent=2))
 
     async with FTPFileSystem(connection_parameters=connection_parameters) as ftpfs:
         await ftpfs.makedirs("/1/2/3/4/5/6")
 
-        # At once creates the entire directory tree on the
-        # server (faster than calling the creation function several times).
+        # Creates the entire directory tree in one call, which is faster than
+        # invoking the creation method for each directory.
         await ftpfs.makedirs(
             [
                 "/1/2/3",

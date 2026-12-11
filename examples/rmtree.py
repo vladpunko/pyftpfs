@@ -6,20 +6,17 @@
 
 import asyncio
 
-from pyftpkit.connection_parameters import ConnectionParameters
-from pyftpkit.ftpfs import FTPFileSystem
+from pyftpfs import ConnectionParameters, FTPFileSystem
 
 
 async def main() -> None:
-    connection_parameters = ConnectionParameters.model_validate(
-        {
-            "host": "127.0.0.1",
-            "port": 21,
-            "credentials": {
-                "username": "test",
-                "password": "test",
-            },
-        }
+    connection_parameters = ConnectionParameters(
+        host="127.0.0.1",
+        port=21,
+        credentials={
+            "username": "test",
+            "password": "test",
+        },
     )
     print(connection_parameters.model_dump_json(indent=2))
 
@@ -27,8 +24,9 @@ async def main() -> None:
         await ftpfs.rmtree("/1")
         await ftpfs.rmtree("/2")
 
-        # Delete all directories and files on the server.
-        await ftpfs.rmtree("/")
+        # Concurrent traversal can reduce the time required to remove a large
+        # directory tree.
+        await ftpfs.rmtree2("/3")
 
 
 if __name__ == "__main__":
