@@ -14,6 +14,9 @@ from pyftpfs.exceptions import FTPError, FTPPathError, FTPPathNotAbsoluteError
 # Core filesystem client, remote paths, and entry types.
 from pyftpfs.ftpfs import FTPEntryType, FTPFileSystem, FTPPath
 
+# Reusable FTP connection pool for managing concurrent sessions.
+from pyftpfs.pool import FTPPoolExecutor
+
 __version__ = "0.1.0"
 
 __all__ = [
@@ -25,6 +28,8 @@ __all__ = [
     "FTPPath",
     "FTPPathError",
     "FTPPathNotAbsoluteError",
+    # ---
+    "FTPPoolExecutor",
 ]
 
 logger_wrapper.setup()
