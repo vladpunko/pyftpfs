@@ -131,9 +131,7 @@ class FTP(ftplib.FTP):
 
         return self.retrbinary(command, callback)
 
-    def transfercmd(
-        self, cmd: str, rest: int | str | None = None
-    ) -> socket.socket:
+    def transfercmd(self, cmd: str, rest: int | str | None = None) -> socket.socket:
         """Open an FTP data connection for a transfer.
 
         The base method opens the data connection. For `LIST` commands, this
@@ -156,9 +154,7 @@ class FTP(ftplib.FTP):
         connection = super().transfercmd(cmd, rest)
         if cmd.upper().startswith("LIST"):
             try:
-                connection.setsockopt(
-                    socket.SOL_SOCKET, socket.SO_RCVBUF, _BUFFER_SIZE
-                )
+                connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, _BUFFER_SIZE)
                 logger.debug("Configured the FTP listing socket receive buffer.")
             except OSError as err:
                 # Keep the listing usable when the requested buffer is unavailable.

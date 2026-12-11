@@ -231,7 +231,7 @@ class FTPPoolExecutor:
                         "Unable to close an FTP connection after setup failed."
                     )
 
-            if not isinstance(err, ftplib.all_errors):
+            if not isinstance(err, _FTP_CONNECTION_ERRORS):
                 raise
 
             logger.exception("Unable to create a new connection.")
@@ -481,7 +481,11 @@ class FTPPoolExecutor:
 
     async def _check_connection(self, ftp: FTP) -> bool:
         """Checks whether the FTP connection responds to the `NOOP` command."""
-        if ftp.sock is None or ftp.file is None:
+        if (
+            ftp.sock is None
+            or ftp.file is None
+            or getattr(ftp.file, "closed", False) is True
+        ):
             # A missing socket or stream makes any cached liveness result stale.
             self._connection_check_times.pop(ftp, None)
             logger.debug("FTP liveness check failed because the socket is closed.")
@@ -582,9 +586,7 @@ class FTPPoolExecutor:
         try:
             replacement = await asyncio.shield(replacement_attempt)
         except asyncio.CancelledError:
-            replacement_attempt.add_done_callback(
-                self._close_replacement_after_connect
-            )
+            replacement_attempt.add_done_callback(self._close_replacement_after_connect)
 
             if not self._closed:
                 # Return the closed connection so the failed attempt keeps its slot.
@@ -605,6 +607,7 @@ class FTPPoolExecutor:
 
         self._connections.add(replacement)
         self._connections.discard(ftp)
+        self._connection_check_times.pop(ftp, None)
         if self._connection_parameters.connection_ping_period:
             # The new connection is live, so defer its first `NOOP` until the
             # period expires.

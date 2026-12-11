@@ -163,6 +163,8 @@ exclude = [
   "docs/",
   "tests/",
 ]
-ignore = ["C901"]
 line-length = 88
+
+[tool.ruff.lint]
+ignore = ["C901"]
 select = ["A", "B", "C", "E", "F", "N", "W"]

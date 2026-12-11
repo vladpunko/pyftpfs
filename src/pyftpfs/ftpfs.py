@@ -513,12 +513,8 @@ class FTPFileSystem:
             raise FTPError(f"Failed to list this directory: {path!s}") from err
 
         except Exception as err:
-            logger.exception(
-                "Failed to parse directory listing from the FTP server."
-            )
-            raise FTPError(
-                f"Failed to parse directory listing for: {path!s}"
-            ) from err
+            logger.exception("Failed to parse directory listing from the FTP server.")
+            raise FTPError(f"Failed to parse directory listing for: {path!s}") from err
         finally:
             if entries_iterator is not None:
                 await entries_iterator.aclose()
@@ -837,9 +833,7 @@ class FTPFileSystem:
                 if aborting:
                     # A timed wait returns even if a cancelled worker still has
                     # an FTP command running in the executor.
-                    done, _ = await asyncio.wait(
-                        {worker_results}, timeout=0.1
-                    )
+                    done, _ = await asyncio.wait({worker_results}, timeout=0.1)
                     if not done:
                         if cancelled:
                             logger.warning("The walk operation was cancelled.")
