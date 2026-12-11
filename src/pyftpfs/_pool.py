@@ -124,6 +124,7 @@ class FTPPoolExecutor:
     def _ensure_executor(self) -> None:
         """Recreates the owned executor after shutdown so the pool can reopen."""
         if self._owns_executor and self._executor_shutdown:
+            logger.debug("Recreating the FTP worker executor after shutdown.")
             self._executor = ThreadPoolExecutor(
                 max_workers=max(1, self._connection_parameters.max_workers)
             )
@@ -134,6 +135,7 @@ class FTPPoolExecutor:
         if not self._owns_executor or self._executor_shutdown:
             return None
 
+        logger.debug("Stopping the FTP worker executor without waiting.")
         self._executor.shutdown(wait=False, cancel_futures=True)
         self._executor_shutdown = True
 
@@ -146,6 +148,7 @@ class FTPPoolExecutor:
             return None
 
         executor = self._executor
+        logger.debug("Waiting for the FTP worker executor to shut down.")
 
         def _shutdown_executor_and_mark_complete() -> None:
             """Records shutdown in the worker even if the wait is cancelled."""
@@ -171,6 +174,7 @@ class FTPPoolExecutor:
 
         # Let `open()` replace the shut-down executor if the pool is reopened.
         self._executor_shutdown = True
+        logger.debug("The FTP worker executor has shut down.")
 
         # Re-raise cancellation only after shutdown has completed.
         if wait_cancelled:
@@ -191,12 +195,17 @@ class FTPPoolExecutor:
         FTPError
             If the connection or login fails due to network or authentication issues.
         """
+        host = self._connection_parameters.host
+        port = self._connection_parameters.port
+        endpoint = f"{host!s}:{port!s}" if port else host
+
         ftp: FTP | None = None
         try:
+            logger.debug("Opening an FTP connection to: %s", endpoint)
             ftp = FTP()
             ftp.connect(
-                self._connection_parameters.host,
-                self._connection_parameters.port,
+                host,
+                port,
                 timeout=self._connection_parameters.timeout,
             )
             ftp.login(
@@ -204,11 +213,7 @@ class FTPPoolExecutor:
                 self._connection_parameters.credentials.password.get_secret_value(),
             )
             ftp.set_pasv(True)
-            logger.debug(
-                "FTP connection has been created: %s:%s",
-                self._connection_parameters.host,
-                self._connection_parameters.port,
-            )
+            logger.debug("FTP connection has been created: %s", endpoint)
 
             return typing.cast(FTP, ftp)
         except Exception as err:
@@ -226,10 +231,7 @@ class FTPPoolExecutor:
 
             logger.exception("Unable to create a new connection.")
             raise FTPError(
-                "Could not open an FTP connection to: {0!s}:{1!s}".format(
-                    self._connection_parameters.host,
-                    self._connection_parameters.port,
-                )
+                f"Could not open an FTP connection to: {endpoint!s}"
             ) from err
 
     async def _open_connections(self) -> None:
@@ -264,7 +266,9 @@ class FTPPoolExecutor:
                 pending_connection.cancel()
 
         try:
-            for _ in range(max(1, self._connection_parameters.max_connections)):
+            connection_count = max(1, self._connection_parameters.max_connections)
+            logger.debug("Opening %d FTP pool connections.", connection_count)
+            for _ in range(connection_count):
                 pending_connections.append(self._executor.submit(self._connect))
 
             # Wrap concurrent futures so `asyncio.gather()` can await each attempt.
@@ -450,6 +454,11 @@ class FTPPoolExecutor:
 
         # Clear the queued marker so the next release can return this connection.
         self._queued_connections.discard(ftp)
+        logger.debug(
+            "Acquired an FTP connection from the pool. Queued connections "
+            "remaining: %d",
+            self._pool.qsize(),
+        )
 
         if await self._check_connection(ftp):
             return ftp
@@ -470,6 +479,7 @@ class FTPPoolExecutor:
         if ftp.sock is None or ftp.file is None:
             # A missing socket or stream makes any cached liveness result stale.
             self._connection_check_times.pop(ftp, None)
+            logger.debug("FTP liveness check failed because the socket is closed.")
 
             return False
 
@@ -482,6 +492,7 @@ class FTPPoolExecutor:
             self._ensure_connection_can_be_reused(ftp)
 
             # Reuse the connection because liveness checks are disabled.
+            logger.debug("FTP liveness checks are disabled for this pool.")
             return True
 
         if ping_period > 0:
@@ -493,6 +504,7 @@ class FTPPoolExecutor:
                 # The cached check does not confirm the pool still tracks this
                 # connection.
                 self._ensure_connection_can_be_reused(ftp)
+                logger.debug("Reusing the cached FTP liveness result.")
 
                 return True
 
@@ -502,6 +514,7 @@ class FTPPoolExecutor:
         connection_check = asyncio.get_running_loop().run_in_executor(
             self._executor, lambda: ftp.voidcmd("NOOP")
         )
+        logger.debug("Checking whether the FTP connection is still alive.")
         try:
             # Verify the connection without blocking the event loop.
             await asyncio.shield(connection_check)
@@ -522,16 +535,19 @@ class FTPPoolExecutor:
             connection_check.add_done_callback(_return_connection_after_check)
 
             raise
-        except _FTP_CONNECTION_ERRORS:
+        except _FTP_CONNECTION_ERRORS as err:
             connection_is_alive = False
+            logger.warning("FTP connection liveness check failed: %s", err)
 
         except Exception:
             if not self._closed:
                 self._return_connection_to_pool(ftp)
 
+            logger.exception("Unexpected error during FTP connection liveness check.")
             raise
         else:
             connection_is_alive = True
+            logger.debug("FTP connection liveness check succeeded.")
 
         # The pool may close or drop this connection while the `NOOP` is running.
         self._ensure_connection_can_be_reused(ftp)
@@ -546,6 +562,7 @@ class FTPPoolExecutor:
     async def _reconnect_connection(self, ftp: FTP) -> FTP:
         """Replaces an inactive FTP connection and preserves its pool slot."""
         loop = asyncio.get_running_loop()
+        logger.debug("Replacing an inactive FTP connection.")
 
         try:
             self._close_connection(ftp, send_quit=False)
@@ -709,6 +726,11 @@ class FTPPoolExecutor:
             raise
         else:
             self._queued_connections.add(ftp)
+            logger.debug(
+                "Returned an FTP connection to the pool. The queue contains %d "
+                "connections.",
+                self._pool.qsize(),
+            )
 
     @contextlib.asynccontextmanager
     async def acquire(self) -> typing.AsyncGenerator[FTP, None]:
@@ -751,6 +773,7 @@ class FTPPoolExecutor:
 
         try:
             if should_send_quit:
+                logger.debug("Closing an FTP connection gracefully.")
                 try:
                     ftp.quit()
                 except _FTP_CLOSE_ERRORS:
@@ -758,6 +781,7 @@ class FTPPoolExecutor:
                     ftp.close()
             else:
                 # Close directly when graceful shutdown is disabled or unavailable.
+                logger.debug("Closing an FTP connection directly.")
                 ftp.close()
         except _FTP_CLOSE_ERRORS as err:
             logger.exception("Unable to close the FTP connection safely.")
@@ -770,6 +794,7 @@ class FTPPoolExecutor:
 
     async def close(self) -> None:
         """Safely closes all FTP connections in the pool."""
+        logger.debug("Closing the FTP connection pool.")
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -789,6 +814,10 @@ class FTPPoolExecutor:
                         break
 
             connections.update(self._connections)
+            logger.debug(
+                "Closing %d FTP connections after the event loop stopped.",
+                len(connections),
+            )
             # Clear pool tracking after collecting its connections for cleanup.
             self._connections.clear()
             self._connection_check_times.clear()
@@ -835,6 +864,7 @@ class FTPPoolExecutor:
 
             # Include checked-out connections so shutdown closes them too.
             connections.update(self._connections)
+            logger.debug("Closing %d FTP connections in the pool.", len(connections))
 
             # Clear pool tracking after collecting its connections for cleanup.
             self._connections.clear()
