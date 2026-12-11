@@ -22,7 +22,6 @@ import typing
 from concurrent.futures import ThreadPoolExecutor
 
 from pyftpfs._pathtrie import PathTrie
-from pyftpfs._pool import FTPPoolExecutor
 from pyftpfs.connection_parameters import ConnectionParameters
 from pyftpfs.exceptions import (
     FTPError,
@@ -30,6 +29,7 @@ from pyftpfs.exceptions import (
     FTPPathNotAbsoluteError,
 )
 from pyftpfs.ftp import FTP
+from pyftpfs.pool import FTPPoolExecutor
 
 __all__ = ["FTPEntryType", "FTPPath", "FTPFileSystem"]
 
