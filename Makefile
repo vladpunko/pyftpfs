@@ -1,48 +1,61 @@
-.DEFAULT: help
+.DEFAULT_GOAL := help
 
-VENV_DIR := .venv
-
-PYTHON := $(VENV_DIR)/bin/python
+UV ?= uv
 PYTHON_VERSION ?= 3.10
-PIP := $(VENV_DIR)/bin/pip
 
-.PHONY: help
+.PHONY: help lock bootstrap build install upload hooks tests lint coverage clean
+
+# Show the available development commands.
 help:
-	@echo 'help            - show help'
-	@echo 'build           - build project packages'
-	@echo 'install         - install the built wheel package'
-	@echo 'hooks           - install all git hooks'
-	@echo 'tests           - run project tests'
-	@echo 'lint            - inspect project source code for problems and errors'
-	@echo 'clean           - clean up project environment and all the build artifacts'
+	@echo 'help      - show help'
+	@echo 'lock      - lock the project dependencies'
+	@echo 'bootstrap - install the project dependencies into the project environment'
+	@echo 'build     - build source and wheel packages'
+	@echo 'install   - install the built wheel into the project environment'
+	@echo 'upload    - validate and upload built packages'
+	@echo 'hooks     - install all git hooks'
+	@echo 'tests     - run tests in the current Python environment'
+	@echo 'lint      - inspect project source code for problems and errors'
+	@echo 'coverage  - run tests and generate coverage reports'
+	@echo 'clean     - remove generated reports and build artifacts'
 
-.PHONY:
-GET_PIP := /tmp/get-pip.py
-$(GET_PIP):
-	@python3 -c '__import__("urllib.request", fromlist=["urlretrieve"]).urlretrieve("https://bootstrap.pypa.io/get-pip.py", "$(GET_PIP)")'
+# Lock project dependencies.
+lock:
+	@$(UV) lock
 
-venv: $(VENV_DIR)/bin/activate
-$(VENV_DIR)/bin/activate: $(GET_PIP)
-	@python3 -m venv $(VENV_DIR)
-	@$(PIP) install --upgrade pip setuptools uv wheel
-	@$(PYTHON) -m uv sync --group dev --group tests
-	@touch $(VENV_DIR)/bin/activate
+# Install project dependencies into the project environment.
+bootstrap:
+	@$(UV) sync --python $(PYTHON_VERSION) --all-groups
 
-build: venv
-	@$(PYTHON) -m build
+# Build source and wheel packages.
+build:
+	@$(UV) build --clear
 
-install: build
-	@$(PYTHON) -m pip install --force-reinstall dist/*.whl
+# Install the built wheel into the project environment.
+install: build bootstrap
+	@$(UV) pip install --python .venv/bin/python --reinstall dist/*.whl
 
-hooks: venv
-	@$(PYTHON) -m pre_commit install --config .githooks.yml
+# Validate and upload built packages.
+upload: build bootstrap
+	@$(UV) run twine check --strict dist/*
+	@$(UV) run twine upload --non-interactive --skip-existing dist/*
 
-tests: venv
-	@$(PYTHON) -m tox -e $(PYTHON_VERSION)
+# Install all configured git hooks.
+hooks: bootstrap
+	@$(UV) run pre-commit install --config .githooks.yml
 
-lint: venv
-	@$(PYTHON) -m tox -e lint
+# Run the project test suite.
+tests: bootstrap
+	@$(UV) run pytest
 
-.PHONY: clean
+# Inspect the project with all configured lint and type checks.
+lint: bootstrap
+	@$(UV) run pre-commit run --all-files --show-diff-on-failure --config .githooks.yml
+
+# Run tests and generate coverage reports.
+coverage: bootstrap
+	@$(UV) run pytest --cov-report=term-missing --cov-report=html
+
+# Remove generated reports, build artifacts, and the project environment.
 clean:
-	git clean -X -d --force
+	@git clean -X -d --force
