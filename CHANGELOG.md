@@ -16,77 +16,38 @@
 
 ---
 
-## [Version: 0.1.0] - 2025-10-29
+## Version 0.1.0 - 2026-12-11
 
 ### Added
 
-- Created an asynchronous FTP package for high-speed operations.
-- Added CLI commands to the FTP package for convenient file upload and download.
-- Developed a filesystem module with utility functions:
-    * `listdir` -- list files and directories.
-    * `walk` -- recursively traverse directories.
-    * `rm` -- remove a file.
-    * `rmtree` -- recursively remove a directory.
-    * `makedirs` -- create directories, including parent directories as needed.
+- Initial asynchronous release of `pyftpfs` package.
+- Public package API for filesystem operations.
+- Connection pooling with configurable liveness checks and worker limits.
+- Direct FTP operations through the FTP pool executor.
+- Directory listing and recursive traversal.
+- Directory creation, file removal, and recursive tree removal.
+- Support for POSIX paths.
+- Support for Unix-style listings, hidden entries, and symbolic-link checks.
+- Support for path-like filesystem arguments.
+- Memory-bounded traversal with temporary-file spillover for large directory trees.
+- Bounded traversal queues with backpressure.
+- Iterative trie operations for deep directory trees.
 
 ### Changed
 
-- No changes in this release.
+- Focused the package on remote filesystem operations.
+- Optional direct listing without changing the working directory.
+- Cached successful `TYPE I` commands to avoid repeated mode changes.
+- Tuned FTP sockets for large directory listings.
 
 ### Fixed
 
-- No bug fixes in this release.
-
----
-
-## [Version: 0.1.1] - 2025-11-04
-
-### Added
-
-- Add the ability to pass connection parameters via CLI:
-    * `--host`
-    * `--port`
-    * `--username`
-    * `--password`
-    * `--timeout`
-    * `--max-connections`
-    * `--max-workers`
-- CLI arguments now override corresponding `.env` or environment variable settings.
-
-### Changed
-
-- The CLI loads environment variables from the `.env` file automatically at startup.
-
-### Fixed
-
-- Resolved a problem preventing logger and log interval environment variables from taking effect in CLI runs.
-- Fixed the issue that allowed negative values for port, maximum connections, or maximum workers.
-
----
-
-## [Version: 0.1.2] - 2025-12-05
-
-### Added
-
-- There are no new features in this version.
-
-### Changed
-
-- No changes in this release.
-
-### Fixed
-
-- Fixed the issue for CLI that prevented downloading or uploading without a `.env` file in the working directory.
-- Fixed the issue where the path for uploading files to an FTP server could start from a location other than root.
-
----
-
-## [Version: 0.1.3] - 2026-02-12
-
-### Added
-
-### Changed
-
-- The PyCURL library version has been updated to fix vulnerabilities. Thanks to [Georgios Alexopoulos](mailto:grgalex42@gmail.com) for that.
-
-### Fixed
+- Prevented traversal hangs when workers cannot acquire connections.
+- Prevented hangs during cancellation, worker failures, or queue shutdown.
+- Propagated worker failures during directory traversal.
+- Preserved pool slots after failed or cancelled reconnection.
+- Reconnected safely after stale FTP sessions.
+- Shut down the pool safely during cancellation.
+- Closed partial or already-closed FTP sessions safely.
+- Kept cancelled commands reserved until worker completion.
+- Prevented stack overflow while destroying deep tries.
