@@ -11,9 +11,9 @@ import time
 import typing
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from pyftpfs._ftp import FTP
 from pyftpfs.connection_parameters import ConnectionParameters
 from pyftpfs.exceptions import FTPError
+from pyftpfs.ftp import FTP
 
 __all__ = ["FTPPoolExecutor"]
 

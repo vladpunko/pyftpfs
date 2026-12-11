@@ -21,7 +21,6 @@ import tempfile
 import typing
 from concurrent.futures import ThreadPoolExecutor
 
-from pyftpfs._ftp import FTP
 from pyftpfs._pathtrie import PathTrie
 from pyftpfs._pool import FTPPoolExecutor
 from pyftpfs.connection_parameters import ConnectionParameters
@@ -30,6 +29,7 @@ from pyftpfs.exceptions import (
     FTPPathError,
     FTPPathNotAbsoluteError,
 )
+from pyftpfs.ftp import FTP
 
 __all__ = ["FTPEntryType", "FTPPath", "FTPFileSystem"]
 
