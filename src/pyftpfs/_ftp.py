@@ -4,10 +4,13 @@
 # Created date: 2025-10-05
 
 import ftplib
+import logging
 import socket
 import typing
 
 __all__ = ["FTP"]
+
+logger = logging.getLogger("pyftpfs")
 
 _BUFFER_SIZE: typing.Final[int] = 1024 * 1024  # 1 MiB
 
@@ -43,11 +46,17 @@ class FTP(ftplib.FTP):
 
         # Reuse the cached success instead of sending `TYPE I` again.
         if command == "TYPE I" and self._is_binary_mode_active:
-            return "200 TYPE I is active"
+            logger.debug("Reusing the cached binary transfer mode response.")
+            return "200 Binary transfer mode is active"
 
         self._is_binary_mode_active = False
         res = func(cmd)
         self._is_binary_mode_active = command == "TYPE I" and res.startswith("2")
+        if command == "TYPE I":
+            logger.debug(
+                "Binary transfer mode cache %s.",
+                "enabled" if self._is_binary_mode_active else "not enabled",
+            )
 
         return res
 
@@ -118,6 +127,8 @@ class FTP(ftplib.FTP):
         if path is not None:
             command += " {0!s}".format(path)
 
+        logger.debug("Requesting an FTP directory listing for: %s", path)
+
         return self.retrbinary(command, callback)
 
     def transfercmd(
@@ -148,9 +159,13 @@ class FTP(ftplib.FTP):
                 connection.setsockopt(
                     socket.SOL_SOCKET, socket.SO_RCVBUF, _BUFFER_SIZE
                 )
-            except OSError:
+                logger.debug("Configured the FTP listing socket receive buffer.")
+            except OSError as err:
                 # Keep the listing usable when the requested buffer is unavailable.
-                pass
+                logger.debug(
+                    "Could not configure the FTP listing socket receive buffer: %s",
+                    err,
+                )
 
         return connection
 
@@ -183,11 +198,16 @@ class FTP(ftplib.FTP):
             Server welcome message.
         """
         self._is_binary_mode_active = False  # clear cached mode before reconnecting
+        logger.debug("Connecting to FTP server %s:%s.", host, port)
 
         # Let the base class establish the connection and read the welcome message.
         welcome = super().connect(host, port, timeout, source_address)
 
         if hasattr(self, "sock") and self.sock:
             _set_socket_options(self.sock)
+            logger.debug(
+                "Configured the FTP control socket for low-latency commands and "
+                "keepalive probes."
+            )
 
         return welcome
