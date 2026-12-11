@@ -169,6 +169,7 @@ class FTPFileSystem:
         ftp: FTP,
         *,
         visited: set[str] | None = None,
+        with_cwd: bool = True,
     ) -> typing.AsyncIterator[FTPPath]:
         """Retrieves the directory contents from the remote FTP server.
 
@@ -216,12 +217,19 @@ class FTPFileSystem:
 
         logger.debug("Listing remote directory: %r", path)
 
-        await loop.run_in_executor(self._pool.executor, ftp.cwd, path)
-
-        # Capture raw bytes to preserve the fallback for atypical server encodings.
+        # Keep raw bytes so decoding can fall back for atypical server encodings.
         raw_payload = bytearray()
+        requested_path = path
+        if with_cwd:
+            await loop.run_in_executor(self._pool.executor, ftp.cwd, path)
+            # The FTP session is already in this directory, so no path is needed.
+            requested_path = None
+
         await loop.run_in_executor(
-            self._pool.executor, ftp.retrbinary, "LIST -a", raw_payload.extend
+            self._pool.executor,
+            ftp.listdir,
+            requested_path,
+            raw_payload.extend,
         )
 
         entries: list[str] = []
@@ -336,13 +344,19 @@ class FTPFileSystem:
                 size_bytes=size_bytes,
             )
 
-    async def listdir(self, path: str | os.PathLike) -> typing.AsyncIterator[FTPPath]:
+    async def listdir(
+        self, path: str | os.PathLike, *, with_cwd: bool = True
+    ) -> typing.AsyncIterator[FTPPath]:
         """Lists the contents of a remote FTP directory.
 
         Parameters
         ----------
         path : str or os.PathLike
             Remote directory path to list.
+
+        with_cwd : bool
+            Whether to change the FTP working directory to the requested path.
+            The default is `True` for broader server compatibility.
 
         Yields
         -------
@@ -363,7 +377,7 @@ class FTPFileSystem:
         """
         async with self._pool.acquire() as ftp:
             try:
-                async for entry in self._listdir(path, ftp=ftp):
+                async for entry in self._listdir(path, ftp=ftp, with_cwd=with_cwd):
                     yield entry
             except (FTPPathError, FTPPathNotAbsoluteError):
                 raise
@@ -383,7 +397,7 @@ class FTPFileSystem:
                 ) from err
 
     async def walk(
-        self, path: str | os.PathLike
+        self, path: str | os.PathLike, *, with_cwd: bool = True
     ) -> typing.AsyncIterator[tuple[str, FTPPath]]:
         """Asynchronously traverses a remote FTP directory tree.
 
@@ -397,6 +411,10 @@ class FTPFileSystem:
         ----------
         path : str or os.PathLike
             Root directory path on the remote FTP server to begin traversal.
+
+        with_cwd : bool
+            Whether to change the FTP working directory before listing each path.
+            The default is `True` for broader server compatibility.
 
         Yields
         ------
@@ -525,7 +543,10 @@ class FTPFileSystem:
                         break
                     try:
                         async for entry in self._listdir(
-                            dirpath, ftp=ftp, visited=visited
+                            dirpath,
+                            ftp=ftp,
+                            visited=visited,
+                            with_cwd=with_cwd,
                         ):
                             await output_queue.put((dirpath, entry))
                             if entry.is_dir():

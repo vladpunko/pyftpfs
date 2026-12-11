@@ -91,18 +91,20 @@ class FTP(ftplib.FTP):
         return self._send_cmd_with_type_cache(cmd, super().voidcmd)
 
     def listdir(
-        self, path: str, callback: typing.Callable[[bytes], typing.Any]
+        self, path: str | None, callback: typing.Callable[[bytes], typing.Any]
     ) -> str:
         """Request a directory listing that includes hidden entries.
 
-        The supplied path is listed with `LIST -a`, which requests hidden
-        entries. The FTP server may omit them based on its configuration. Each
-        received data block is passed to `callback` without parsing.
+        If no path is provided, the current directory is listed. Otherwise, the
+        supplied path is sent with the `LIST -a` command. Nearly all FTP servers
+        support the `LIST` command. Adding `-a` to the `LIST` command requests
+        hidden entries. Server settings may still exclude them. The callback
+        receives each listing block as bytes without parsing.
 
         Parameters
         ----------
-        path : str
-            Remote directory to list.
+        path : str or None
+            Remote directory to list, or `None` to list the current directory.
 
         callback : typing.Callable[[bytes], typing.Any]
             Function that receives each block of listing data.
@@ -112,7 +114,11 @@ class FTP(ftplib.FTP):
         str
             Final FTP response after the listing transfer completes.
         """
-        return self.retrbinary("LIST -a {0!s}".format(path), callback)
+        command = "LIST -a"
+        if path is not None:
+            command += " {0!s}".format(path)
+
+        return self.retrbinary(command, callback)
 
     def transfercmd(
         self, cmd: str, rest: str | None = None

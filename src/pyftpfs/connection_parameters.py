@@ -28,7 +28,7 @@ class ConnectionParameters(pydantic.BaseModel):
         30.0,
         ge=0.0,
         description=(
-            "Checks connection liveness at the configured period in seconds to "
+            "checks connection liveness at the configured period in seconds to "
             "avoid reusing stale FTP sessions"
         ),
     )
