@@ -1,0 +1,10 @@
+{
+    "configurations": [
+        {
+            "name": "pyftpfs",
+            "compileCommands": "${workspaceFolder}/build/vscode/compile_commands.json",
+            "cppStandard": "c++17"
+        }
+    ],
+    "version": 4
+}
