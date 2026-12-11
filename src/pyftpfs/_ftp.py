@@ -9,7 +9,7 @@ import typing
 
 __all__ = ["FTP"]
 
-_BUFFER_SIZE: typing.Final[int] = 1_048_576  # 1 MiB
+_BUFFER_SIZE: typing.Final[int] = 1024 * 1024  # 1 MiB
 
 
 def _set_socket_options(sock: socket.socket) -> None:

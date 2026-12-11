@@ -12,8 +12,11 @@ import ftplib
 import functools
 import logging
 import os
+import pickle
 import posixpath
 import re
+import sys
+import tempfile
 import typing
 from concurrent.futures import ThreadPoolExecutor
 
@@ -71,6 +74,100 @@ class _OutstandingDirectoryTracker:
             raise RuntimeError("Outstanding directory counter underflow.")
 
         self._count -= 1
+
+
+class _PendingDirectories:
+    """Keeps discovered paths in order until the scheduler can process them.
+
+    Paths spill to a temporary file when the memory limit is reached. Later
+    paths also go to that file so the oldest paths are always read first.
+    """
+
+    _MEMORY_LIMIT_BYTES: typing.Final[int] = 100 * 1024 * 1024  # 100 MiB
+
+    def __init__(self) -> None:
+        self._paths: collections.deque[str] = collections.deque()
+
+        # Track the size of buffered paths to enforce the memory limit.
+        self._in_memory_bytes = 0
+
+        # Hold a temporary file when pending paths exceed the memory limit.
+        self._spill: typing.IO[bytes] | None = None
+
+        # Byte offsets delimit the unread paths in the spill file.
+        self._read_offset = 0
+        self._write_offset = 0
+
+    def __del__(self) -> None:
+        if hasattr(self, "_spill"):
+            self.close()
+
+    def __bool__(self) -> bool:
+        return bool(self._paths) or self._read_offset < self._write_offset
+
+    def add(self, path: str) -> None:
+        """Stores a path for later scheduling in arrival order.
+
+        Parameters
+        ----------
+        path : str
+            Path of the discovered directory on the FTP server.
+        """
+        path_size = sys.getsizeof(path)
+
+        # Once spilling starts, keep writing to disk to preserve arrival order.
+        if self._spill is None and (
+            self._in_memory_bytes + path_size <= self._MEMORY_LIMIT_BYTES
+        ):
+            self._paths.append(path)
+            self._in_memory_bytes += path_size
+
+            return None
+
+        # Create the temporary file only when a path would exceed the memory limit.
+        if self._spill is None:
+            self._spill = tempfile.TemporaryFile(mode="w+b")
+            logger.info("Pending directory paths are spilling to disk.")
+
+        # Reading moves the cursor, so resume writing at the end of stored paths.
+        self._spill.seek(self._write_offset)
+        pickle.dump(path, self._spill, protocol=pickle.HIGHEST_PROTOCOL)
+        self._write_offset = self._spill.tell()
+
+    def popleft(self) -> str:
+        """Removes and returns the oldest pending directory path.
+
+        Returns
+        -------
+        str
+            Next remote directory path to schedule.
+
+        Raises
+        ------
+        IndexError
+            If no pending directory remains.
+        """
+        # Paths in memory were discovered before any paths written to the file.
+        if self._paths:
+            path = self._paths.popleft()
+            self._in_memory_bytes -= sys.getsizeof(path)  # exclude the consumed path
+
+            return path
+
+        if self._spill is None or self._read_offset == self._write_offset:
+            raise IndexError("No pending directories remain.")
+
+        # Writing moves the cursor, so resume reading at the next unread path.
+        self._spill.seek(self._read_offset)
+        path = pickle.load(self._spill)
+        self._read_offset = self._spill.tell()
+
+        return path
+
+    def close(self) -> None:
+        """Closes the temporary file if directory paths were spilled to disk."""
+        if self._spill is not None:
+            self._spill.close()
 
 
 class FTPEntryType(int, enum.Enum):
@@ -441,7 +538,8 @@ class FTPFileSystem:
         a semaphore tied to `max_queues_size` and tracks discovery with an
         outstanding-directory counter. Workers report discovered child directories
         back to the scheduler to avoid deadlocks when the bound is 1, while the
-        output queue remains bounded to apply backpressure.
+        output queue remains bounded to apply backpressure. Discovered paths
+        spill to a temporary file when the memory buffer fills.
         """
         loop = asyncio.get_running_loop()
 
@@ -479,6 +577,7 @@ class FTPFileSystem:
             )
             raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
 
+        logger.debug("Starting remote directory walk: %r", path)
         stop_event = asyncio.Event()
         worker_error = loop.create_future()
 
@@ -490,14 +589,10 @@ class FTPFileSystem:
             maxsize=max(1, self._connection_parameters.max_queues_size)
         )
 
-        # Queue of discovered child directories reported back by workers.
-        discovery_queue: asyncio.Queue[str] = asyncio.Queue()
-
         # Bound for outstanding directories.
         outstanding_semaphore = asyncio.Semaphore(
             max(1, self._connection_parameters.max_queues_size)
         )
-        pending_directories: collections.deque[str] = collections.deque()
 
         # Centralize scheduling so the semaphore bounds outstanding directories
         # without blocking workers on child discovery.
@@ -512,6 +607,10 @@ class FTPFileSystem:
         # Track only normalized symlink targets (seeded with the root) to
         # prevent cycles without retaining every directory path in memory.
         visited: set[str] = {posixpath.normpath(path)}
+
+        # Spill excess discoveries so workers can finish listing without
+        # waiting for scheduling capacity.
+        pending_directories = _PendingDirectories()
 
         async def _worker() -> None:
             """Worker coroutine that retrieves directories from the task queue.
@@ -551,12 +650,7 @@ class FTPFileSystem:
                             await output_queue.put((dirpath, entry))
                             if entry.is_dir():
                                 tracker.increment()
-                                try:
-                                    discovery_queue.put_nowait(entry.entry_path)
-                                except asyncio.QueueFull:
-                                    # Discovery notifications are best-effort to avoid
-                                    # blocking workers during shutdown.
-                                    tracker.decrement()
+                                pending_directories.add(entry.entry_path)
                     except asyncio.CancelledError:
                         raise
                     except Exception as err:
@@ -584,11 +678,13 @@ class FTPFileSystem:
                     if stop_event.is_set():
                         break
             finally:
+                # Keep one release operation alive if this worker is cancelled.
+                release_task = asyncio.create_task(self._pool.release(ftp))
                 try:
-                    await asyncio.shield(self._pool.release(ftp))
+                    await asyncio.shield(release_task)
                 except asyncio.CancelledError:
-                    # Ensure release is not interrupted by cancellation.
-                    await asyncio.shield(self._pool.release(ftp))
+                    # Wait for the same operation instead of returning twice.
+                    await asyncio.shield(release_task)
 
                     raise
 
@@ -605,7 +701,7 @@ class FTPFileSystem:
             # Create a task to wait for all directories to be processed.
             join_task = asyncio.create_task(queue.join())
 
-            # Main loop: drain output, collect discoveries, and schedule work
+            # Main loop: drain output, read discoveries, and schedule work
             # until traversal is complete or a stop signal occurs.
             while True:
                 if stop_event.is_set():
@@ -617,8 +713,10 @@ class FTPFileSystem:
 
                 output_timed_out = False
                 try:
-                    # Short timeout to periodically check stop event.
-                    output = await asyncio.wait_for(output_queue.get(), timeout=0.1)
+                    output = await asyncio.wait_for(
+                        output_queue.get(),
+                        timeout=0.1,  # recheck shutdown signals promptly
+                    )
 
                     if isinstance(output, Exception):
                         # Capture worker exceptions, signal shutdown, and exit the
@@ -635,20 +733,9 @@ class FTPFileSystem:
                     # Re-enter the loop to inspect the stop event.
                     output_timed_out = True
 
-                while True:
-                    try:
-                        discovered = discovery_queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        break
-                    else:
-                        if not stop_event.is_set():
-                            pending_directories.append(discovered)
-                        discovery_queue.task_done()
-
                 scheduled_count = 0
                 if not stop_event.is_set():
-                    # Schedule as many pending directories as the outstanding
-                    # semaphore allows, without blocking the main loop.
+                    # Read only paths that can be scheduled immediately.
                     while pending_directories and not outstanding_semaphore.locked():
                         await _schedule_directory(pending_directories.popleft())
                         scheduled_count += 1
@@ -675,10 +762,6 @@ class FTPFileSystem:
                         # Release any outstanding slot for a queued item
                         # that will not be processed due to shutdown.
                         outstanding_semaphore.release()
-
-                # Drop any pending directories when aborting to avoid
-                # rescheduling work after a stop signal.
-                pending_directories.clear()
             else:
                 await join_task
 
@@ -699,6 +782,8 @@ class FTPFileSystem:
                     yield output
 
                     output_queue.task_done()
+
+                logger.debug("Finished remote directory walk: %r", path)
         except asyncio.CancelledError:
             cancelled = True
 
@@ -708,34 +793,20 @@ class FTPFileSystem:
 
             raise
         finally:
-            aborting = cancelled or (
-                worker_error.done() and not worker_error.cancelled()
-            )
-            stop_event.set()  # signal all workers to stop
+            try:
+                aborting = cancelled or (
+                    worker_error.done() and not worker_error.cancelled()
+                )
+                stop_event.set()  # signal all workers to stop
 
-            for worker in workers:
-                worker.cancel()
+                for worker in workers:
+                    worker.cancel()
 
-            if aborting:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(*workers, return_exceptions=True), timeout=0.1
-                    )
-                except asyncio.TimeoutError:
-                    if cancelled:
-                        logger.warning("The walk operation was cancelled.")
-                    else:
-                        logger.warning("The walk operation was aborted.")
-            else:
-                await asyncio.gather(*workers, return_exceptions=True)
-
-            if join_task is not None and not join_task.done():
-                join_task.cancel()
                 if aborting:
                     try:
                         await asyncio.wait_for(
-                            asyncio.gather(join_task, return_exceptions=True),
-                            timeout=0.1,
+                            asyncio.gather(*workers, return_exceptions=True),
+                            timeout=0.1,  # bound worker cleanup during abort
                         )
                     except asyncio.TimeoutError:
                         if cancelled:
@@ -743,12 +814,33 @@ class FTPFileSystem:
                         else:
                             logger.warning("The walk operation was aborted.")
                 else:
-                    await asyncio.gather(join_task, return_exceptions=True)
-            # Drain any remaining items that might have been
-            # placed onto the output queue before the workers were signaled to stop.
-            while not output_queue.empty():
-                output_queue.get_nowait()
-                output_queue.task_done()
+                    await asyncio.gather(*workers, return_exceptions=True)
+
+                if join_task is not None and not join_task.done():
+                    join_task.cancel()
+                    if aborting:
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.gather(join_task, return_exceptions=True),
+                                timeout=0.1,  # bound queue cleanup during abort
+                            )
+                        except asyncio.TimeoutError:
+                            if cancelled:
+                                logger.warning("The walk operation was cancelled.")
+                            else:
+                                logger.warning("The walk operation was aborted.")
+                    else:
+                        await asyncio.gather(join_task, return_exceptions=True)
+                # Drain any remaining items that might have been
+                # placed onto the output queue before the workers were signaled to stop.
+                while not output_queue.empty():
+                    output_queue.get_nowait()
+                    output_queue.task_done()
+            finally:
+                # Read a worker failure even if iteration ended before it was raised.
+                if worker_error.done() and not worker_error.cancelled():
+                    worker_error.exception()
+                pending_directories.close()
 
     @functools.singledispatchmethod
     async def makedirs(self, paths: typing.Iterable[str | os.PathLike]) -> None:
@@ -921,7 +1013,7 @@ class FTPFileSystem:
             )
             raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
 
-        if posixpath.normpath(path) == posixpath.sep:
+        if posixpath.normpath(path) in (posixpath.sep, posixpath.sep * 2):
             logger.error("The system does not allow deletion of the root directory.")
             raise ValueError(
                 f"An attempt to delete the FTP root directory was prevented: {path!r}"
@@ -1032,7 +1124,7 @@ class FTPFileSystem:
             )
             raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
 
-        if posixpath.normpath(path) == posixpath.sep:
+        if posixpath.normpath(path) in (posixpath.sep, posixpath.sep * 2):
             logger.error(
                 "The root directory cannot be deleted under any circumstances."
             )
@@ -1162,7 +1254,7 @@ class FTPFileSystem:
             )
             raise FTPPathNotAbsoluteError(f"Ambiguous remote path: {path!r}")
 
-        if posixpath.normpath(path) == posixpath.sep:
+        if posixpath.normpath(path) in (posixpath.sep, posixpath.sep * 2):
             logger.error("The root directory is protected against deletion.")
             raise ValueError(
                 f"The FTP root directory is protected and cannot be removed: {path!r}"
@@ -1171,6 +1263,7 @@ class FTPFileSystem:
         # A backup option when the pool is too small.
         capacity = max(1, self._connection_parameters.max_connections)
         if capacity <= 1:
+            logger.debug("Using sequential tree removal with one FTP connection.")
             await self.rmtree(path)
 
             return None
