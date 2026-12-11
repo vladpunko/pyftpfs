@@ -8,7 +8,7 @@ Asynchronous library for FTP filesystem operations.
 <p align="center">
   <a href="https://github.com/vladpunko/pyftpfs">
     <img
-      src="https://raw.githubusercontent.com/vladpunko/pyftpfs/master/.github/pyftpfs.png"
+      src="https://raw.githubusercontent.com/vladpunko/pyftpfs/master/.github/pyftpfs.webp"
       alt="pyftpfs"
       width="720"
     >
