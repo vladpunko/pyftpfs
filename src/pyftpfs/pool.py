@@ -26,6 +26,11 @@ _FTP_CLOSE_ERRORS = ftplib.all_errors + (OSError, ValueError)
 _FTP_CONNECTION_ERRORS = ftplib.all_errors + (UnicodeError,)
 
 
+def _format_endpoint(host: str, port: int | str | None) -> str:
+    """Formats a server endpoint without adding a separator for an empty port."""
+    return f"{host!s}:{port!s}" if port else host
+
+
 class FTPPoolExecutor:
     """Asynchronous FTP connection pool executor.
 
@@ -197,7 +202,7 @@ class FTPPoolExecutor:
         """
         host = self._connection_parameters.host
         port = self._connection_parameters.port
-        endpoint = f"{host!s}:{port!s}" if port else host
+        endpoint = _format_endpoint(host, port)
 
         ftp: FTP | None = None
         try:
@@ -785,11 +790,12 @@ class FTPPoolExecutor:
                 ftp.close()
         except _FTP_CLOSE_ERRORS as err:
             logger.exception("Unable to close the FTP connection safely.")
+            endpoint = _format_endpoint(
+                self._connection_parameters.host,
+                self._connection_parameters.port,
+            )
             raise FTPError(
-                "Failed to safely close the FTP connection to: {0!s}:{1!s}".format(
-                    self._connection_parameters.host,
-                    self._connection_parameters.port,
-                )
+                f"Failed to safely close the FTP connection to: {endpoint!s}"
             ) from err
 
     async def close(self) -> None:

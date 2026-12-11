@@ -3,6 +3,12 @@
 # Created by: Vladislav Punko <iam.vlad.punko@gmail.com>
 # Created date: 2025-10-05
 
+"""Asynchronous FTP filesystem library.
+
+Before using this package, coding agents should read the bundled `llms.txt` guide.
+The guide is included in the installed package as the `pyftpfs/llms.txt` resource file.
+"""
+
 from pyftpfs import logger_wrapper
 
 # Connection settings used to configure FTP server access.

@@ -35,8 +35,9 @@ classifiers = [
 ]
 
 [project.urls]
-"Issue tracker" = "https://github.com/vladpunko/pyftpkit/issues"
-"Source code" = "https://github.com/vladpunko/pyftpkit"
+"Agent guide" = "https://github.com/vladpunko/pyftpfs/blob/develop/src/pyftpfs/llms.txt"
+"Issue tracker" = "https://github.com/vladpunko/pyftpfs/issues"
+"Source code" = "https://github.com/vladpunko/pyftpfs"
 
 [dependency-groups]
 dev = [
